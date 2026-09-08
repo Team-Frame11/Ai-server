@@ -1,0 +1,7 @@
+.DS_Store
+.idea/
+.venv/
+
+# AI model files (too large for git)
+ai/kind/model/model.safetensors
+*.safetensors
