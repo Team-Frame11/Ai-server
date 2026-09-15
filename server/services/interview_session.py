@@ -2,69 +2,97 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from server.schemas.interview import InterviewTurn
+from server.core.redis import redis_client
+from server.schemas.session import InterviewSession, InterviewTurn
 
-# 인메모리 세션 방식
-_session_store: Dict[str, Dict[str, Any]] = {}
+# Redis 세션 형태
+SESSION_KEY_PREFIX = "session:"
 
-# 지원자의 세션을 가져옴
-def get_session(applicant_id: str) -> Dict[str, Any]:
-    if applicant_id not in _session_store:
-        _session_store[applicant_id] = {
-            "turns": [],
-            "created_at": "session_start",
-        }
-    return _session_store[applicant_id]
+# TTL 관리
+SESSION_TTL_SECONDS = 3600
 
-# 지원자 세션의 기록 목록 끝에 질문/답변 1턴을 추가
-def append_turn(applicant_id: str, turn: InterviewTurn) -> Dict[str, Any]:
-    session = get_session(applicant_id)
-    session["turns"].append(turn)
+
+def _key(session_id: str) -> str:
+    return f"{SESSION_KEY_PREFIX}{session_id}"
+
+
+# 세션을 Redis에 저장 (JSON 직렬화 + TTL). 새 세션 생성 / 기록 갱신 모두 여기로 옴
+async def save_session(session: InterviewSession, ttl_seconds: int = SESSION_TTL_SECONDS) -> None:
+    await redis_client.setex(_key(session.session_id), ttl_seconds, session.model_dump_json())
+
+
+# session_id로 세션을 Redis에서 꺼낸다. 없으면 None.
+async def get_session(session_id: str) -> Optional[InterviewSession]:
+    session_json = await redis_client.get(_key(session_id))
+    if not session_json:
+        return None
+    return InterviewSession.model_validate_json(session_json)
+
+
+# 세션이 없으면 새로 만듬 / 반환
+async def get_or_create_session(session_id: Optional[str] = None) -> tuple[InterviewSession, bool]:
+    if session_id:
+        existing = await get_session(session_id)
+        if existing is not None:
+            return existing, False
+    return InterviewSession(), True
+
+# 질문/답변 1턴 추가 -> Redis 저장
+async def append_turn_to_session(session: InterviewSession, turn: InterviewTurn) -> InterviewSession:
+    session.history.append(turn)
+    await save_session(session)
     return session
 
-# 지원자의 전체 질문 질문/답변 기록 가져옴
-def get_turns(applicant_id: str) -> List[InterviewTurn]:
-    session = get_session(applicant_id)
-    return session.get("turns", [])
+# LLM 프롬프트를 위한 JSON 객체
+def history_object(history: List[InterviewTurn], max_turns: int = 12) -> Dict[str, Any]:
+    turns: List[Dict[str, Any]] = []
+    for i, turn in enumerate(history[-max_turns:], start=1):
+        turns.append({
+            "turn": i,
+            "question": turn.question,
+            "answer": turn.answer or "답변 없음",
+        })
+    return {
+        "history": {
+            "turns": turns,
+            "turnCount": len(history),
+            "note": "답변이 '답변 없음'인 턴은 아직 답변을 기다리는 질문이다.",
+        }
+    }
 
-# LLM 프롬프트에 넣기 위한 요약 작업
-def summary_for_prompt(applicant_id: str, max_turns: int = 12) -> str:
-    turns = get_turns(applicant_id)[-max_turns:]
-    if not turns:
+
+# [Q1]/[A1] 형태의 텍스트 요약이 필요할 때 사용
+def summary_from_history(history: List[InterviewTurn], max_turns: int = 12) -> str:
+    if not history:
         return "아직 이전 질문이 없습니다."
 
     lines: List[str] = []
-    for i, turn in enumerate(turns, start=1):
+    for i, turn in enumerate(history[-max_turns:], start=1):
         question = turn.question
         answer = turn.answer or "답변 없음"
         lines.append(f"[Q{i}] {question}\n[A{i}] {answer}")
     return "\n\n".join(lines)
 
-# 지원자의 세션 삭제
-def clear_session(applicant_id: str) -> None:
-    _session_store.pop(applicant_id, None)
+
+# 세션 삭제
+async def clear_session(session_id: str) -> None:
+    await redis_client.delete(_key(session_id))
+
 
 # 세션 상태 요약
-def session_info(applicant_id: str) -> Dict[str, Any]:
-    session = get_session(applicant_id)
-    turns = session.get("turns", [])
+async def session_info(session_id: str) -> Dict[str, Any]:
+    session = await get_session(session_id)
+    if session is None:
+        return {
+            "session_id": session_id,
+            "exists": False,
+            "turn_count": 0,
+            "recent_turns": [],
+        }
+
     return {
-        "applicant_id": applicant_id,
-        "turn_count": len(turns),
-        "created_at": session.get("created_at"),
-        "recent_turns": turns[-6:],          # 확인용으로 최근 6턴만 담는다
+        "session_id": session.session_id,
+        "exists": True,
+        "turn_count": len(session.history),
+        "recent_turns": session.history[-6:],  # 확인용으로 최근 6턴만 담는다
     }
-
-# 지원자 턴 진행 수 반환
-def get_turn_count(applicant_id: str) -> int:
-    session = get_session(applicant_id)
-    return len(session.get("turns", []))
-
-# 최종 피드백 요약 용: 전체 질문/답 반환
-def build_full_history(applicant_id: str) -> List[InterviewTurn]:
-    session = get_session(applicant_id)
-    return list(session.get("turns", []))
-
-# 지원자별 면접 맥락 / 상태 전부 삭제(finalize 이후 호출)
-def wipe_session(applicant_id: str) -> None:
-    _session_store.pop(applicant_id, None)
