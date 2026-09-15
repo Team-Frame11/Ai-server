@@ -20,15 +20,14 @@ router = APIRouter()
 
 assessment_router = router
 
-
 @router.post("/test-result", response_model=PersonalityTestResponse)
-def personality_test_result(payload: PersonalityTestRequest) -> PersonalityTestResponse:
-    return run_personality_assessment(payload)
+async def personality_test_result(payload: PersonalityTestRequest) -> PersonalityTestResponse:
+    return await run_personality_assessment(payload)
 
 
 @router.post("/questionnaire/compute", response_model=QuestionnaireComputedResponse)
-def questionnaire_compute(payload: QuestionnaireComputedRequest) -> QuestionnaireComputedResponse:
-    return compute_questionnaire_result(payload)
+async def questionnaire_compute(payload: QuestionnaireComputedRequest) -> QuestionnaireComputedResponse:
+    return await compute_questionnaire_result(payload)
 
 
 class QuestionnaireItemsItem(BaseModel):
