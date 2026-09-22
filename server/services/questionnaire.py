@@ -1,22 +1,23 @@
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 # 질문지
 QUESTIONS: Dict[str, Dict[str, str]] = {
     "NEO": {
-        "responsibility": "귀찮거나 힘들어도 반려동물의 식사·산책·위생 관리는 끝까지 책임진다.",
-        "planning": "사료 구매, 예방접종, 병원비 등 양육 전반을 차근차근 계획한다.",
-        "emotionalStability": "반려동물이 돌발 행동이나 실수를 해도 당황하지 않고 의연하게 대처한다.",
-        "empathy": "아이의 행동이나 기분 변화를 민감하게 감지해 아픔과 불안을 세심히 살핀다.",
-        "adaptability": "새로운 양육법이나 훈련 방식을 거부감 없이 즐겁게 받아들인다."
+        "responsibility": "지치고 힘들더라도 최소한 해야 할 기본 일과나 정돈은 미루지 않고 해낸다.",
+        "planning": "목돈이 나갈 일이나 장기적인 일정을 앞두고 지출 계획과 단계별 일정을 사전에 미리 세운다.",
+        "emotionalStability": "예상치 못한 문제나 갑작스러운 변화가 발생해도 당황하지 않고 평정심을 유지한다.",
+        "empathy": "주변 사람들의 표정이나 행동 변화를 빠르게 눈치채고 마음 상태를 잘 살핀다.",
+        "adaptability": "기존 방식을 고집하기보다 새로운 규칙이나 방식이 들어오면 즐겁게 받아들인다."
     },
-    "DISC": {
-        "D": "응급 상황이 발생하면 머뭇거리지 않고 즉각 판단하여 신속히 대처한다.",
-        "I": "아낌없는 칭찬과 리액션으로 교감하며 함께 어울리는 시간을 즐긴다.",
-        "S": "매일 반복되는 산책과 밥주기 등 일상적인 루틴을 차분하고 꾸준하게 이어나간다.",
-        "C": "사료 양이나 훈련 수칙 등 정해진 가이드라인과 세부 기준을 엄격하게 준수한다.",
-        "SD": "빠른 대처나 결과보다 아이가 느낄 정서적 평온함과 포용을 최우선으로 둔다."
+    "PREF": {
+        "sheddingTolerance": "반려동물의 털 빠짐과 날림을 어느 정도까지 감수할 수 있나요?",
+        "activityPreference": "반려동물의 활동량은 어느 정도가 좋나요?",
+        "noiseSensitivity": "반려동물의 소리나 울음에 얼마나 민감한가요?",
+        "affectionStyle": "반려동물이 애정을 표현하는 방식 중 어떤 성향을 선호하나요?",
+        "livingSpace": "반려동물이 생활할 공간은 어느 정도인가요?",
+        "preferredSize": "어떤 크기의 반려동물과 함께 생활하고 싶나요?",
     },
     "ANGER": {
         "emotionControl": "답답해도 물건을 던지거나 소리 지르지 않는다.",
@@ -37,15 +38,15 @@ QUESTIONS: Dict[str, Dict[str, str]] = {
 # 답변
 SCALE = {
     "NEO": 5,      # 1 ~ 5
-    "DISC": 5,     # 1 ~ 5
+    "PREF": 0,     # 리커트 3문항은 1~5, 선택 3문항은 별도 검증 (preference_matching)
     "ANGER": 4,    # 1 ~ 4
     "PCLR": 3,     # 0 ~ 2
 }
 
-#역문항
+# 역문항
 REVERSE_ITEMS: Dict[str, List[str]] = {
     "NEO": [],
-    "DISC": [],
+    "PREF": [],
     "ANGER": [],
     "PCLR": [],
 }
@@ -53,10 +54,23 @@ REVERSE_ITEMS: Dict[str, List[str]] = {
 # 순서
 ORDER: Dict[str, List[str]] = {
     "NEO": ["responsibility", "planning", "emotionalStability", "empathy", "adaptability"],
-    "DISC": ["D", "I", "S", "C", "SD"],
+    "PREF": ["sheddingTolerance", "activityPreference", "noiseSensitivity", "affectionStyle", "livingSpace", "preferredSize"],
     "ANGER": ["emotionControl", "selfControl", "impulseControl", "stressManagement", "frustrationTolerance"],
     "PCLR": ["empathy", "responsibility", "selfControl", "commitment", "respectForLife"],
 }
+
+# PREF 선택형 문항의 유효한 옵션값 (Q4~Q6)
+PREF_CHOICES: Dict[str, List[str]] = {
+    "affectionStyle": ["skinship", "moderate", "independent"],
+    "livingSpace": ["narrow", "medium", "large"],
+    "preferredSize": ["small", "medium", "large", "any"],
+}
+
+# PREF 리커트 문항 (1~5)
+PREF_LIKERT_KEYS = ["sheddingTolerance", "activityPreference", "noiseSensitivity"]
+
+# 프론트엔드가 검사를 진행하는 순서 (NEO-PI → PREF → ANGER → PCLR).
+TEST_ORDER: List[str] = ["NEO", "PREF", "ANGER", "PCLR"]
 
 # 올바른 답변이 아닐 때 던지는 에러
 class QuestionnaireValidationError(ValueError):
@@ -66,17 +80,19 @@ class QuestionnaireValidationError(ValueError):
         self.detail = detail
 
 
+# 검사 1개의 문항 (key, 텍스트) 목록을 순서대로 반환
 def questionnaire_items(test: str) -> List[Tuple[str, str]]:
     items = QUESTIONS.get(test, {})
     return [(key, items[key]) for key in ORDER.get(test, list(items.keys()))]
 
 
+# 검사 1개의 문항 key 순서만 반환
 def order_items(test: str) -> List[str]:
     return ORDER.get(test, list(QUESTIONS.get(test, {}).keys()))
 
-# 프론트한테 전달하는 용도(전체 전달)
+# 프론트한테 전달하는 용도
 def all_questionnaire_items() -> Dict[str, List[Tuple[str, str]]]:
-    return {t: questionnaire_items(t) for t in ["NEO", "DISC", "ANGER", "PCLR"]}
+    return {t: questionnaire_items(t) for t in TEST_ORDER}
 
 # 역문항 점수 계산법
 def apply_reverse_key(raw_value: int, key: str, test: str) -> int:
@@ -87,6 +103,18 @@ def apply_reverse_key(raw_value: int, key: str, test: str) -> int:
 
 # 검사 스케일에 맞는 값인지 확인 후 반환
 def validate_answer_value(value: int, test: str) -> int:
+    if test == "PREF":
+        raise QuestionnaireValidationError(
+            "PREF 답변은 validate_answer_value로 검증하지 않는다. preference_matching을 사용하세요.",
+            field="PREF",
+        )
+    # bool은 int의 하위 타입이라 True/False가 점수로 통과해버린다. 명시적으로 막는다.
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise QuestionnaireValidationError(
+            f"{test} 값은 정수여야 합니다. 입력값: {value!r}",
+            field=test,
+            detail={"value": value},
+        )
     scale_max = SCALE[test]
     if test == "PCLR":
         if not (0 <= value <= 2):
