@@ -1,7 +1,9 @@
 .DS_Store
 .idea/
 .venv/
+__pycache__/
+*.pyc
 
 # AI model files (too large for git)
-ai/kind/model/model.safetensors
+ai/breed_classifier/model/model.safetensors
 *.safetensors
