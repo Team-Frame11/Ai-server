@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from ai.llm_client import create_llm
 from ai.llm_output import extract_json, json_text
 from server.services.context import personality_object, profile_object
 from server.services.interview_session import (
@@ -17,12 +18,9 @@ from server.schemas.interview import (
     InterviewTurn,
 )
 
-LLM = ChatOpenAI(
-    model="nvidia/nemotron-3-nano-4b",
-    base_url="http://localhost:1234/v1",
-    api_key="dummy",
-    max_tokens=500,
-)
+logger = logging.getLogger(__name__)
+
+LLM = create_llm(500)
 
 
 # 시스템 프롬프트 -> json 객체로 전달
@@ -33,8 +31,8 @@ SYSTEM_PROMPT = json_text({
         "첫 번째 질문 하나를 만든다."
     ),
     "rules": [
-        "지원자의 정보(주거 공간/위치/직장/부재 시간/동거인/반려동물 유무/알레르기, "
-        "그리고 성격검사 결과)를 근거로 판단한다.",
+        "지원자의 정보(주거 공간/주소/직장/부재 시간/동거인 유무/반려동물 유무·수/"
+        "알레르기 유무/자녀 유무/반려 경험, 그리고 성격검사 결과)를 근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
         "항상 한국어로 답변한다.",
         "질문은 딱 1개만 생성한다.",
@@ -55,6 +53,13 @@ SYSTEM_PROMPT = json_text({
     },
 })
 
+# LLM을 쓸 수 없을 때 대신 던지는 기본 첫 질문
+FALLBACK_QUESTION = (
+    "입양을 결심하셨다니 정말 기쁜 일이에요.\n"
+    "먼저, 반려동물과 함께 지내게 되면 하루 일과가 어떻게 달라질지 "
+    "지금 생각하고 계신 부분이 있으실까요?"
+)
+
 
 def _input_object(payload: InterviewRequest) -> Dict[str, Any]:
     input_obj: Dict[str, Any] = {
@@ -64,6 +69,7 @@ def _input_object(payload: InterviewRequest) -> Dict[str, Any]:
     if payload.current_answer:
         input_obj["currentAnswer"] = payload.current_answer
     return input_obj
+
 
 # 공감 + 질문 메세지를 한 문단으로 결합
 def _render_message(data: Dict[str, Any], raw_text: str) -> str:
@@ -76,26 +82,35 @@ def _render_message(data: Dict[str, Any], raw_text: str) -> str:
 
 
 def _fallback_message(raw_text: str) -> str:
-    return raw_text.strip()
+    text = (raw_text or "").strip()
+    return text or FALLBACK_QUESTION
 
 
 # 첫 질문 생성 (Redis 세션 생성 + 질문 저장)
 async def generate_first_question(payload: InterviewRequest) -> InterviewResponse:
     session, created = await get_or_create_session(session_id=payload.session_id)
 
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=json_text(_input_object(payload))),
-    ]
-    response = await LLM.ainvoke(messages)
-    raw_text = response.content
-
     try:
-        data = extract_json(raw_text)
-        message = _render_message(data, raw_text)
-    except Exception:
-        message = _fallback_message(raw_text)
-    print(message)
+        messages = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=json_text(_input_object(payload))),
+        ]
+        response = await LLM.ainvoke(messages)
+        raw_text = response.content
+        try:
+            data = extract_json(raw_text)
+            message = _render_message(data, raw_text)
+        except Exception:
+            message = _fallback_message(raw_text)
+    except Exception as e:
+        # LLM 서버 미기동/응답 오류 시에도 면접을 시작할 수 있게 fallback 질문을 쓴다.
+        logger.warning(
+            "[first_question] LLM 질문 생성 실패, fallback 질문 사용: %s: %s",
+            type(e).__name__, e,
+        )
+        message = FALLBACK_QUESTION
+
+    logger.info("[first_question] %s", message)
 
     turn = InterviewTurn(question=message, answer=payload.current_answer)
     session = await append_turn_to_session(session, turn)
