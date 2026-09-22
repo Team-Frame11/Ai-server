@@ -88,7 +88,8 @@ def validate_preference_answers(answers: Dict[str, Any]) -> Dict[str, Any]:
     _require(isinstance(answers, dict), "답변은 딕셔너리여야 합니다.", "answers", {})
     for key in ("sheddingTolerance", "activityPreference", "noiseSensitivity"):
         value = answers.get(key)
-        _require(isinstance(value, int) and 1 <= value <= 5,
+        # bool은 int의 하위 타입이라 명시적으로 제외한다.
+        _require(isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 5,
                  f"{key} 값은 1~5 사이의 정수여야 합니다. 입력값: {value}", key,
                  {"value": value, "allowed_range": [1, 5]})
     for key, allowed in (
@@ -152,7 +153,7 @@ def score_breeds(answers: Dict[str, Any], top_n: int = 5) -> List[Dict[str, Any]
 
 # LLM에게 넘길 프롬프트
 def build_llm_context(answers: Dict[str, Any], top_n: int = 5) -> str:
-    from ai.preference.answer_labels import preference_answers_object
+    from ai.recommendation.answer_labels import preference_answers_object
 
     candidates = score_breeds(answers, top_n=top_n)
     return json_text({
