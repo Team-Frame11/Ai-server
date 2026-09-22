@@ -1,4 +1,5 @@
 import os
+import threading
 from io import BytesIO
 from typing import Optional, Union
 
@@ -11,20 +12,28 @@ MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "model")
 _model = None
 _processor = None
 _device = None
+# 동시 첫 요청에서 모델을 두 번 로드하지 않도록 락을 건다.
+_load_lock = threading.Lock()
 
 
+# 모델/프로세서를 최초 1회만 로딩(지연 로딩)
 def _ensure_loaded():
     global _model, _processor, _device
     if _model is not None and _processor is not None:
         return
-    _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    _model = SiglipForImageClassification.from_pretrained(MODEL_DIR)
-    _model.to(_device)
-    _model.eval()
+    with _load_lock:
+        # 락을 기다리는 동안 다른 스레드가 이미 로드했을 수 있다.
+        if _model is not None and _processor is not None:
+            return
+        _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        _model = SiglipForImageClassification.from_pretrained(MODEL_DIR)
+        _model.to(_device)
+        _model.eval()
 
-    _processor = AutoImageProcessor.from_pretrained(MODEL_DIR)
+        _processor = AutoImageProcessor.from_pretrained(MODEL_DIR)
 
 
+# 이미지 입력(경로/bytes/PIL)을 RGB PIL 이미지로 변환
 def _to_pil(image: Union[str, bytes, PILImage.Image]) -> PILImage.Image:
     if isinstance(image, PILImage.Image):
         return image.convert("RGB")
@@ -33,7 +42,8 @@ def _to_pil(image: Union[str, bytes, PILImage.Image]) -> PILImage.Image:
     return PILImage.open(image).convert("RGB")
 
 
-@torch.no_grad()   # 기울기 계산을 끈다 (추론 속도 향상 + 메모리 절약)
+# 강아지 이미지 -> 상위 top_k개 견종 예측 (label + 확률)
+@torch.no_grad()
 def classify_dog_breed(
     image: Union[str, bytes, PILImage.Image],
     top_k: int = 5,
@@ -72,6 +82,7 @@ def classify_dog_breed(
     }
 
 
+# bytes 이미지를 받아 견종을 예측한다
 def predict_breed_from_bytes(image_bytes: bytes) -> dict:
     return classify_dog_breed(image_bytes, top_k=5)
 
@@ -81,7 +92,7 @@ if __name__ == "__main__":
 
     target = sys.argv[1] if len(sys.argv) > 1 else None
     if target is None:
-        print("사용법: python -m ai.kind.dog_breed <이미지 경로>")
+        print("사용법: python -m ai.breed_classifier.dog_breed <이미지 경로>")
         sys.exit(1)
 
     result = classify_dog_breed(target)
