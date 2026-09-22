@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
-from ai.question_generating.interview_first import generate_first_question
-from ai.question_generating.interview_follow_up import generate_follow_up_question
+from ai.interview.first_question import generate_first_question
+from ai.interview.follow_up import generate_follow_up_question
 from server.schemas.interview import (
     InterviewFinalRequest,
     InterviewFinalResponse,
