@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from ai.llm_client import create_llm
 from ai.llm_output import extract_json, json_text
-from ai.preference.preference_matching import (
+from ai.recommendation.preference_matching import (
     BREEDS,
     PreferenceValidationError,
     build_llm_context,
@@ -16,12 +16,7 @@ from ai.preference.preference_matching import (
     validate_preference_answers,
 )
 
-LLM = ChatOpenAI(
-    model="nvidia/nemotron-3-nano-4b",
-    base_url="http://localhost:1234/v1",
-    api_key="dummy",
-    max_tokens=400,
-)
+LLM = create_llm(400)
 
 
 # 시스템 프롬프트 -> json 객체로 전달
