@@ -7,6 +7,18 @@ from server.schemas.interview import (
     PersonalityTestResult,
 )
 
+# 회원 상세정보 조회용 API URL 템플릿
+PROFILE_DETAIL_API_URL = "https://api.internal.example.com/v1/profiles/{id}"
+
+
+# 유무(bool) -> "있음/없음/미입력" 문구 변환
+def _yes_no(value: Optional[bool]) -> str:
+    """유무 조사 값을 사람이 읽는 문구로 바꾼다. (None은 미입력)"""
+    if value is None:
+        return "미입력"
+    return "있음" if value else "없음"
+
+
 # 지원자 프로필 JSON 객체로 변환
 def profile_object(profile: Optional[ApplicantProfile]) -> Dict[str, Any]:
     if profile is None:
@@ -17,34 +29,21 @@ def profile_object(profile: Optional[ApplicantProfile]) -> Dict[str, Any]:
             }
         }
 
-    data: Dict[str, Any] = {"status": "provided"}
-    if profile.name:
-        data["name"] = profile.name
-    if profile.age is not None:
-        data["age"] = profile.age
-    if profile.housing:
-        data["housing"] = {
-            "housingType": profile.housing.housing_type or "미입력",
-            "location": f"{profile.housing.location_city or '미입력'}, "
-                        f"{profile.housing.location_region or '미입력'}",
-        }
-    if profile.lifestyle:
-        l = profile.lifestyle
-        data["lifestyle"] = {
-            "job": l.job or "미입력",
-            "workPattern": l.work_pattern or "미입력",
-            "dailyAbsenceHours": f"{l.daily_absence_hours}시간"
-            if l.daily_absence_hours is not None
-            else "미입력",
-            "householdMembers": l.household_members or "미입력",
-            "existingPets": l.existing_pets
-            if l.existing_pets is not None
-            else "미입력",
-            "allergies": l.allergies or "미입력",
-        }
-    data["detailApiUrl"] = (
-        profile.profile_backend_api_url.format(applicant_id=profile.applicant_id)
-    )
+    data: Dict[str, Any] = {
+        "status": "provided",
+        "id": profile.id,
+        "livingSpace": profile.living_space or "미입력",
+        "address": profile.address or "미입력",
+        "workplace": profile.workplace or "미입력",
+        "absenceHours": f"{profile.absence}시간" if profile.absence is not None else "미입력",
+        "hasHousemate": _yes_no(profile.has_housemate),
+        "hasPet": _yes_no(profile.has_pet),
+        "petCount": profile.pet_count if profile.pet_count is not None else "미입력",
+        "hasAllergy": _yes_no(profile.has_allergy),
+        "hasChild": _yes_no(profile.has_child),
+        "hasExperience": _yes_no(profile.has_experience),
+        "detailApiUrl": PROFILE_DETAIL_API_URL.format(id=profile.id),
+    }
     return {"profile": data}
 
 
@@ -53,7 +52,7 @@ def preference_object(preference: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not preference:
         return {}
 
-    from ai.preference.answer_labels import preference_answers_object
+    from ai.recommendation.answer_labels import preference_answers_object
 
     return preference_answers_object(preference)
 
