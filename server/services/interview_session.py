@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
 from server.core.redis import redis_client
 from server.schemas.session import InterviewSession, InterviewTurn
+
+logger = logging.getLogger(__name__)
 
 # Redis 세션 형태
 SESSION_KEY_PREFIX = "session:"
@@ -12,18 +15,26 @@ SESSION_KEY_PREFIX = "session:"
 SESSION_TTL_SECONDS = 3600
 
 
+# session_id -> Redis 키 변환
 def _key(session_id: str) -> str:
     return f"{SESSION_KEY_PREFIX}{session_id}"
 
 
 # 세션을 Redis에 저장 (JSON 직렬화 + TTL). 새 세션 생성 / 기록 갱신 모두 여기로 옴
 async def save_session(session: InterviewSession, ttl_seconds: int = SESSION_TTL_SECONDS) -> None:
-    await redis_client.setex(_key(session.session_id), ttl_seconds, session.model_dump_json())
+    try:
+        await redis_client.setex(_key(session.session_id), ttl_seconds, session.model_dump_json())
+    except Exception as e:
+        logger.warning("[interview_session] 세션 저장 실패(Redis 미가동?): %s: %s", type(e).__name__, e)
 
 
-# session_id로 세션을 Redis에서 꺼낸다. 없으면 None.
+# session_id로 세션을 Redis에서 꺼냄. 없거나 Redis 장애면 None.
 async def get_session(session_id: str) -> Optional[InterviewSession]:
-    session_json = await redis_client.get(_key(session_id))
+    try:
+        session_json = await redis_client.get(_key(session_id))
+    except Exception as e:
+        logger.warning("[interview_session] 세션 조회 실패(Redis 미가동?): %s: %s", type(e).__name__, e)
+        return None
     if not session_json:
         return None
     return InterviewSession.model_validate_json(session_json)
@@ -76,7 +87,10 @@ def summary_from_history(history: List[InterviewTurn], max_turns: int = 12) -> s
 
 # 세션 삭제
 async def clear_session(session_id: str) -> None:
-    await redis_client.delete(_key(session_id))
+    try:
+        await redis_client.delete(_key(session_id))
+    except Exception as e:
+        logger.warning("[interview_session] 세션 삭제 실패(Redis 미가동?): %s: %s", type(e).__name__, e)
 
 
 # 세션 상태 요약
