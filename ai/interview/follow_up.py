@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from ai.llm_client import create_llm
 from ai.llm_output import extract_json, json_text
 from server.services.interview_session import (
     append_turn_to_session,
@@ -17,20 +18,9 @@ from server.schemas.interview import (
     InterviewTurn,
 )
 
-# =====================================================================
-# AI 면접 - 후속 질문 생성기
-# =====================================================================
-# 매 턴 Redis에서 최신 질문/답변 이력을 읽어 {history: ...} JSON 객체로 LLM에게 주고,
-# 새 질문을 받아 다시 Redis에 저장한다. (이력이 계속 누적 갱신되는 핵심 파일)
-# Redis 세션이 만료됐으면 프론트가 보내준 previous_turns로 대체(fallback)한다.
-# =====================================================================
+logger = logging.getLogger(__name__)
 
-LLM = ChatOpenAI(
-    model="nvidia/nemotron-3-nano-4b",
-    base_url="http://localhost:1234/v1",
-    api_key="dummy",
-    max_tokens=500,
-)
+LLM = create_llm(500)
 
 
 # 시스템 프롬프트 -> JSON 객체로 전달
@@ -45,9 +35,9 @@ SYSTEM_PROMPT = json_text({
         "항상 한국어로 답변한다.",
         "질문은 딱 1개만 생성한다.",
         "적절한 공감 한마디와 함께 질문을 제시한다(총 2마디 느낌).",
-        "입양 적합성 판단에 필요한 정보(주거 공간/위치/직장/부재 시간/동거인/"
-        "반려동물/알레르기, 그리고 지원자의 성향이나 양육 태도)가 아직 부족하면 "
-        "그 부분을 우선적으로 묻는다.",
+        "입양 적합성 판단에 필요한 정보(주거 공간/주소/직장/부재 시간/동거인 유무/"
+        "반려동물 유무·수/알레르기/자녀 유무/반려 경험, 그리고 지원자의 성향이나 "
+        "양육 태도)가 아직 부족하면 그 부분을 우선적으로 묻는다.",
     ],
     "outputFormat": {
         "type": "json",
@@ -60,12 +50,20 @@ SYSTEM_PROMPT = json_text({
     },
 })
 
+# LLM을 쓸 수 없을 때 대신 던지는 기본 후속 질문
+FALLBACK_QUESTION = (
+    "말씀 잘 들었습니다.\n"
+    "그럼 반려동물을 맞이한 뒤 하루 중 돌봄에 쓸 수 있는 시간은 "
+    "어느 정도인지 조금 더 구체적으로 여쭤봐도 될까요?"
+)
+
 
 def _input_object(payload: InterviewRequest, session) -> Dict[str, Any]:
-    """LLM 입력: {history: {...}} + {latestAnswer: ...} 이름 붙은 JSON 객체."""
+    # LLM 입력: {history: {...}} + {latestAnswer: ...} 이름 붙은 JSON 객체
     input_obj: Dict[str, Any] = history_object(session.history)
     input_obj["latestAnswer"] = payload.current_answer or "답변 없음"
     return input_obj
+
 
 # 공감 + 질문 메세지를 한 문단으로 결합
 def _render_message(data: Dict[str, Any], raw_text: str) -> str:
@@ -89,19 +87,27 @@ async def generate_follow_up_question(payload: InterviewRequest) -> InterviewRes
         if not last_turn.answer:
             last_turn.answer = payload.current_answer
 
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=json_text(_input_object(payload, session))),
-    ]
-    response = await LLM.ainvoke(messages)
-    raw_text = response.content
-
     try:
-        data = extract_json(raw_text)
-        message = _render_message(data, raw_text)
-    except Exception:
-        message = raw_text.strip()
-    print(message)
+        messages = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=json_text(_input_object(payload, session))),
+        ]
+        response = await LLM.ainvoke(messages)
+        raw_text = response.content
+        try:
+            data = extract_json(raw_text)
+            message = _render_message(data, raw_text)
+        except Exception:
+            message = (raw_text or "").strip() or FALLBACK_QUESTION
+    except Exception as e:
+        # LLM 서버 미기동/응답 오류 시에도 면접이 이어지도록 기본 후속 질문을 씀
+        logger.warning(
+            "[follow_up] LLM 질문 생성 실패, fallback 질문 사용: %s: %s",
+            type(e).__name__, e,
+        )
+        message = FALLBACK_QUESTION
+
+    logger.info("[follow_up] %s", message)
 
     turn = InterviewTurn(question=message)
     session = await append_turn_to_session(session, turn)
