@@ -2,14 +2,14 @@ import base64
 
 from fastapi import APIRouter, HTTPException
 
-from ai.kind.dog_breed import classify_dog_breed
+from ai.breed_classifier.dog_breed import classify_dog_breed
 from server.schemas.breed import BreedAnalysisRequest, BreedAnalysisResponse
 
 router = APIRouter()
 
 breed_router = router
 
-
+# 강아지 이미지(base64)를 받아 견종 분류 결과를 반환
 @router.post("/breed", response_model=BreedAnalysisResponse)
 def analyze_breed(payload: BreedAnalysisRequest) -> BreedAnalysisResponse:
     try:
