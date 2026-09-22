@@ -31,8 +31,10 @@ SYSTEM_PROMPT = json_text({
         "첫 번째 질문 하나를 만든다."
     ),
     "rules": [
-        "지원자의 정보(주거 공간/주소/직장/부재 시간/동거인 유무/반려동물 유무·수/"
-        "알레르기 유무/자녀 유무/반려 경험, 그리고 성격검사 결과)를 근거로 판단한다.",
+        "첫 질문이므로 지원자의 답변은 존재하지 않는다. 어떤 답변도 근거로 쓰지 않는다.",
+        "질문지(성격검사 NEO/ANGER/PCLR/PREF 결과)와 기본·상세 프로필(주거 공간/주소/"
+        "직장/부재 시간/동거인 유무/반려동물 유무·수/알레르기 유무/자녀 유무/반려 경험)만"
+        "근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
         "항상 한국어로 답변한다.",
         "질문은 딱 1개만 생성한다.",
@@ -61,13 +63,12 @@ FALLBACK_QUESTION = (
 )
 
 
+# 첫 질문 생성 컨텍스트: 답변 없이 질문지(검사 결과) + 프로필 정보만 사용
 def _input_object(payload: InterviewRequest) -> Dict[str, Any]:
     input_obj: Dict[str, Any] = {
         "profile": profile_object(payload.profile)["profile"],
         "personality": personality_object(payload.personality)["personality"],
     }
-    if payload.current_answer:
-        input_obj["currentAnswer"] = payload.current_answer
     return input_obj
 
 
@@ -112,7 +113,9 @@ async def generate_first_question(payload: InterviewRequest) -> InterviewRespons
 
     logger.info("[first_question] %s", message)
 
-    turn = InterviewTurn(question=message, answer=payload.current_answer)
+    # 첫 질문 턴: 아직 답변이 없으므로 answer는 비워 둔다.
+    # (이 질문의 답변은 후속 질문 요청 때 current_answer로 채워진다)
+    turn = InterviewTurn(question=message, answer=None)
     session = await append_turn_to_session(session, turn)
 
     return InterviewResponse(
