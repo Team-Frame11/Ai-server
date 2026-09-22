@@ -15,7 +15,6 @@ redis_client = redis.Redis(
     decode_responses=True,
 )
 
-
 # Redis 연동 여부 확인
 async def check_redis_connection() -> bool:
     try:
