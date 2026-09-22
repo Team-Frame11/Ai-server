@@ -1,6 +1,6 @@
 {
   "_meta": {
-    "description": "견종 특성 테이블 - 사용자 선호 매칭용. label은 ai/kind/model/config.json의 id2label과 일치시켜 나중에 보호소 강아지 사진 분류 결과와 조인할 수 있다.",
+    "description": "견종 특성 테이블 - 사용자 선호 매칭용. label은 ai/breed_classifier/model/config.json의 id2label과 일치시켜 나중에 보호소 강아지 사진 분류 결과와 조인할 수 있다.",
     "scale": {
       "shedding": "0(거의 안 빠짐) ~ 5(많이 빠짐)",
       "energy": "0(매우 차분) ~ 5(매우 활동적)",
