@@ -2,28 +2,72 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
 
 # 파이썬 객체 -> LLM 프롬프트에 넣을 JSON 문자열로 변환
 def json_text(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=2)
 
 
-# LLM 응답에서 JSON 객체만 추출해 파싱한다.
+# 문자열 리터럴을 건너뛰며 첫 번째로 균형이 맞는 {...} 블록을 찾음
+def _extract_balanced_object(text: str) -> Optional[str]:
+    start = text.find("{")
+    if start == -1:
+        return None
+
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None
+
+
+# LLM 응답에서 JSON 객체만 추출해 파싱
 def extract_json(text: str) -> Dict[str, Any]:
-    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    raw = text or ""
+
+    candidates = []
+    fenced = re.search(r"```(?:json)?\s*(.*?)\s*```", raw, re.DOTALL)
     if fenced:
+        candidates.append(fenced.group(1))
+    candidates.append(raw)
+
+    for candidate in candidates:
+        # 전체가 JSON인 경우
         try:
-            parsed = json.loads(fenced.group(1))
+            parsed = json.loads(candidate)
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError:
             pass
 
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if not match:
-        raise ValueError(f"LLM 응답에서 JSON 객체를 찾을 수 없습니다: {text[:200]}")
-    parsed = json.loads(match.group(0))
-    if not isinstance(parsed, dict):
-        raise ValueError(f"LLM 응답 JSON이 객체가 아닙니다: {type(parsed).__name__}")
-    return parsed
+        # 균형 잡힌 첫 객체만 떼어내 파싱
+        block = _extract_balanced_object(candidate)
+        if block:
+            try:
+                parsed = json.loads(block)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+
+    raise ValueError(f"LLM 응답에서 JSON 객체를 찾을 수 없습니다: {raw[:200]}")
