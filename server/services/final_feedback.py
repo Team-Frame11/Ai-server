@@ -1,22 +1,20 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List, Optional
 
-from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from ai.llm_client import create_llm
 from ai.llm_output import extract_json, json_text
 from server.schemas.interview import InterviewFinalRequest, InterviewFinalResponse
 from server.schemas.session import InterviewTurn
 from server.services.interview_session import clear_session, get_session, history_object
 from server.services.context import personality_object, profile_object
 
-LLM = ChatOpenAI(
-    model="nvidia/nemotron-3-nano-4b",
-    base_url="http://localhost:1234/v1",
-    api_key="dummy",
-    max_tokens=800,
-)
+logger = logging.getLogger(__name__)
+
+LLM = create_llm(800)
 
 
 # 시스템 프롬프트도 이름 붙은 JSON 객체로 전달한다.
@@ -67,6 +65,30 @@ def _input_object(
     return input_obj
 
 
+# LLM을 쓸 수 없을 때 자료만으로 만드는 최종 요약
+def _fallback_summary(
+    sources_used: Dict[str, bool],
+    turns: List[InterviewTurn],
+) -> str:
+    used: List[str] = []
+    if sources_used.get("profile"):
+        used.append("지원자 프로필")
+    if sources_used.get("personality"):
+        used.append("성격검사 결과")
+    if sources_used.get("interview_history"):
+        used.append(f"면접 기록 {len(turns)}턴")
+
+    if not used:
+        return "제공된 자료가 없어 최종 요약을 만들지 못했습니다. 추가 정보가 필요합니다."
+
+    return (
+        "AI 최종 요약을 생성하지 못했습니다. 다만 "
+        + ", ".join(used)
+        + "을(를) 바탕으로 상담을 마무리했으며, 남은 확인 사항은 이어진 상담에서 "
+        "정리하는 것이 좋습니다."
+    )
+
+
 # 최종 피드백 생성: 프로필 + 성격검사 + 면접 기록을 종합한 뒤 세션 삭제
 async def generate_final_feedback(
     session_id: str,
@@ -86,28 +108,43 @@ async def generate_final_feedback(
     turns: List[InterviewTurn] = session.history if session else []
     sources_used["interview_history"] = bool(turns)
 
-    messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=json_text(
-            _input_object(profile, personality, turns, extra_note)
-        )),
-    ]
-    response = await LLM.ainvoke(messages)
-    raw_text = response.content
-
-    summary = raw_text.strip()
-    recommendation = _make_recommendation(turns, summary)
+    summary: str
+    recommendation: str
     try:
-        data = extract_json(raw_text)
-        llm_summary = str(data.get("summary") or "").strip()
-        llm_recommendation = str(data.get("recommendation") or "").strip()
-        if llm_summary:
-            summary = llm_summary
-        if llm_recommendation:
-            recommendation = llm_recommendation
-    except Exception:
-        pass
-    print(summary)
+        messages = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=json_text(
+                _input_object(profile, personality, turns, extra_note)
+            )),
+        ]
+        response = await LLM.ainvoke(messages)
+        raw_text = response.content or ""
+
+        summary = raw_text.strip()
+        recommendation = _make_recommendation(turns, summary)
+        try:
+            data = extract_json(raw_text)
+            llm_summary = str(data.get("summary") or "").strip()
+            llm_recommendation = str(data.get("recommendation") or "").strip()
+            if llm_summary:
+                summary = llm_summary
+            if llm_recommendation:
+                recommendation = llm_recommendation
+        except Exception:
+            pass
+
+        if not summary:
+            raise ValueError("LLM 응답이 비어 있다")
+    except Exception as e:
+        # LLM 실패해도 면접 종료는 정상 처리한다(세션도 정리).
+        logger.warning(
+            "[final_feedback] LLM 최종 피드백 실패, 자료 기반 fallback 사용: %s: %s",
+            type(e).__name__, e,
+        )
+        summary = _fallback_summary(sources_used, turns)
+        recommendation = _make_recommendation(turns, summary)
+
+    logger.info("[final_feedback] 최종 피드백 생성 완료 (turns=%d)", len(turns))
 
     result = InterviewFinalResponse(
         applicant_id=applicant_id or session_id,
@@ -128,6 +165,7 @@ async def generate_final_feedback(
     return result
 
 
+# 면접 기록 기반 다음 단계 제안 문구 생성
 def _make_recommendation(turns: List[InterviewTurn], summary: str) -> str:
     if not turns:
         return "면접 기록이 없어 판단할 수 없습니다. 추가 정보가 필요합니다."
