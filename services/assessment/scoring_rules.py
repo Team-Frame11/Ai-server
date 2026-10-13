@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from typing import Dict, List
+from pydantic import BaseModel
 
 # 문항들
 QUESTIONS: Dict[str, Dict[str, str]] = {
@@ -61,31 +62,31 @@ PCLR_RISK_MID = 30
 
 #점수 환산
 def to_percent_5(x: int) -> float:
-    #1~5점 원점수를 0~100점으로 환산한다. (1점->0, 3점->50, 5점->100)
+    #1~5점 원점수를 0~100점으로 환산
     return (x - 1) * 25
 
 
 def to_percent_4(x: int) -> float:
-    #1~4점 원점수를 0~100점으로 환산한다. (1점->0, 3점->약66.7, 4점->100)
+    #1~4점 원점수를 0~100점으로 환산
     return (x - 1) * (100 / 3)
 
 
 def to_percent_3(x: int) -> float:
-    #0~2점 원점수를 0~100점으로 환산한다. (0점->0, 1점->50, 2점->100)
+    #0~2점 원점수를 0~100점으로 환산
     return x * 50
 
 
 # 채점 결과를 담는 곳
-@dataclass
-class TestResult:
+# @dataclass
+class TestResult(BaseModel):
     name: str
     raw: float
     index: float
     grade: str
     scores: Dict[str, float]
     analysis: str = ""
-    type: str = field(default="")
-    recommendation: str = field(default="")
+    type: str = ""
+    recommendation: str = ""
 
 @dataclass
 class FinalResult:
@@ -112,6 +113,8 @@ def build_analysis(keys: List[str], scores: Dict[str, float]) -> str:
 # 검사별 채점
 # NEO-PI(1~5 리커트) 채점
 def score_five_point_test(items: Dict[str, str], answers: List[int]) -> TestResult:
+    global NEO_FINAL
+
     keys = list(items)
     scores = {key: to_percent_5(answer) for key, answer in zip(keys, answers)}
 
@@ -126,10 +129,22 @@ def score_five_point_test(items: Dict[str, str], answers: List[int]) -> TestResu
         grade = "하"
 
     analysis = build_analysis(keys, scores)
-    return TestResult("", raw_total, percent, grade, scores, analysis)
+
+    NEO_FINAL = TestResult(
+        name="",
+        raw=raw_total,
+        index=percent,
+        grade=grade,
+        scores=scores,
+        analysis=analysis,
+    )
+
+    return NEO_FINAL
 
 # 공격성향 채점
 def score_anger(answers: List[int]) -> TestResult:
+    global ANGER_FINAL
+
     keys = list(QUESTIONS["ANGER"])
     scores = {key: to_percent_4(answer) for key, answer in zip(keys, answers)}
 
@@ -146,7 +161,7 @@ def score_anger(answers: List[int]) -> TestResult:
     else:
         grade, comment = "안전", "공격성 낮음: 양육 적합"
 
-    return TestResult(
+    ANGER_FINAL = TestResult(
         name="공격성향",
         raw=raw_total,
         index=percent,
@@ -155,8 +170,12 @@ def score_anger(answers: List[int]) -> TestResult:
         analysis=f"{analysis} [{comment}]",
     )
 
+    return ANGER_FINAL
+
 # pclr 채점
 def score_pclr(answers: List[int]) -> TestResult:
+    global PCLR_FINAL
+
     keys = list(QUESTIONS["PCLR"])
     scores = {key: to_percent_3(answer) for key, answer in zip(keys, answers)}
 
@@ -175,7 +194,7 @@ def score_pclr(answers: List[int]) -> TestResult:
     else:
         grade, comment = "안전", "안전"
 
-    return TestResult(
+    PCLR_FINAL = TestResult(
         name="사이코패스(PCL-R)",
         raw=raw_total,
         index=percent,
@@ -184,7 +203,32 @@ def score_pclr(answers: List[int]) -> TestResult:
         analysis=f"{analysis} [{comment}]",
     )
 
-# 최종 결과 분석 (선호 매칭 검사는 별도(ai/recommendation)에서 계산되므로 3개 검사만 종합)
+    return PCLR_FINAL
+
+class QuestionairreScoring(BaseModel):
+    NEO: TestResult
+    ANGER: TestResult
+    PCLR: TestResult
+
+_SAMPLE_NEO_ANSWERS = [3, 3, 3, 3, 3]
+_SAMPLE_ANGER_ANSWERS = [2, 2, 2, 2, 2]
+_SAMPLE_PCLR_ANSWERS = [2, 2, 2, 2, 2]
+
+score_five_point_test(QUESTIONS["NEO"], _SAMPLE_NEO_ANSWERS)
+score_anger(_SAMPLE_ANGER_ANSWERS)
+score_pclr(_SAMPLE_PCLR_ANSWERS)
+
+result = QuestionairreScoring(
+    NEO=NEO_FINAL,
+    ANGER=ANGER_FINAL,
+    PCLR=PCLR_FINAL
+)
+
+neo_json = NEO_FINAL.model_dump()
+anger_json = ANGER_FINAL.model_dump()
+pclr_json = PCLR_FINAL.model_dump()
+
+# 최종 결과 분석
 def comprehensive_verdict(neo_a, anger_a, pclr_a) -> FinalResult:
     neo = score_five_point_test(QUESTIONS["NEO"], neo_a)
     neo.name = "NEO-PI"
@@ -252,25 +296,25 @@ def to_json_data(final: FinalResult) -> dict:
         "verdict": verdict,
     }
 
-#테스트
-# 터미널 출력용 (테스트용)
-def to_json_string(final: FinalResult) -> str:
-    import json
-    return json.dumps(to_json_data(final), ensure_ascii=False, indent=2)
-
-def ask(items: Dict[str, str], min_val: int = 1, max_val: int = 5) -> List[int]:
-    """문항 텍스트를 화면에 보여주고 사용자에게 점수를 입력받는다."""
-    return [int(input(f"{items[key]} ({min_val}~{max_val}): ")) for key in items]
-
-
-# 터미널에서 검사를 직접 답하며 채점 결과를 확인한다
-def run_interactive():
-    neo = ask(QUESTIONS["NEO"])
-    anger = ask(QUESTIONS["ANGER"], 1, 4)
-    pclr = ask(QUESTIONS["PCLR"], 0, 2)
-    final = comprehensive_verdict(neo, anger, pclr)
-    print(to_json_string(final))
-
-
-if __name__ == "__main__":
-    run_interactive()
+# #테스트
+# # 터미널 출력용 (테스트용)
+# def to_json_string(final: FinalResult) -> str:
+#     import json
+#     return json.dumps(to_json_data(final), ensure_ascii=False, indent=2)
+#
+# def ask(items: Dict[str, str], min_val: int = 1, max_val: int = 5) -> List[int]:
+#     """문항 텍스트를 화면에 보여주고 사용자에게 점수를 입력받는다."""
+#     return [int(input(f"{items[key]} ({min_val}~{max_val}): ")) for key in items]
+#
+#
+# # 터미널에서 검사를 직접 답하며 채점 결과를 확인한다
+# def run_interactive():
+#     neo = ask(QUESTIONS["NEO"])
+#     anger = ask(QUESTIONS["ANGER"], 1, 4)
+#     pclr = ask(QUESTIONS["PCLR"], 0, 2)
+#     final = comprehensive_verdict(neo, anger, pclr)
+#     print(to_json_string(final))
+#
+#
+# if __name__ == "__main__":
+#     run_interactive()
