@@ -5,9 +5,9 @@ from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ai.llm_client import create_llm
-from ai.llm_output import extract_json, json_text
-from server.services.context import profile_object
+from services.llm.client import create_llm
+from services.llm.json_utils import extract_json, json_text
+from services.llm.context import profile_object
 
 LLM = create_llm(1500)
 
@@ -221,7 +221,7 @@ SYSTEM_PROMPT = json_text({
             "overallSummary": "검사 3개 + 면접을 종합한 성격 요약 (3~5문장)",
             "profileVector": (
                 "activityCapacity/noiseTolerance/affectionNeed/careCapacity 를 "
-                "0~100 정수로 담은 객체. 견종 추천에 사용된다."
+                "0~100 정수로 담은 객체."
             ),
         },
     },
