@@ -5,17 +5,17 @@ from typing import Any, Dict
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ai.llm_client import create_llm
-from ai.llm_output import extract_json, json_text
-from server.services.interview_session import (
+from services.llm.client import create_llm
+from services.llm.json_utils import extract_json, json_text
+from models.session import InterviewTurn
+from schemas.interview import (
+    FollowUpRequest,
+    InterviewResponse,
+)
+from services.interview.session import (
     append_turn_to_session,
     get_or_create_session,
     history_object,
-)
-from server.schemas.interview import (
-    InterviewRequest,
-    InterviewResponse,
-    InterviewTurn,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,10 +27,12 @@ LLM = create_llm(500)
 SYSTEM_PROMPT = json_text({
     "role": "유기견 입양 상담 전문가",
     "task": (
-        "이미 진행된 이전 질문/답변 기록을 바탕으로 후속 질문 하나를 만든다."
+        "Redis 세션에 저장된 role/message 대화 기록을 바탕으로 후속 질문 하나를 만든다."
     ),
     "rules": [
-        "이전 질문/답변 기록을 근거로 이어서 묻는다.",
+        "conversation.messages의 role/message 대화 기록을 근거로 이어서 묻는다.",
+        "role이 'ai'인 발화는 우리가 던진 질문, 'user'인 발화는 지원자의 답변이다.",
+        "role이 'none'인 발화는 아직 답변을 기다리는 질문이다.",
         "이미 충분히 확인된 내용을 반복해서 묻지 않는다.",
         "항상 한국어로 답변한다.",
         "질문은 딱 1개만 생성한다.",
@@ -58,8 +60,8 @@ FALLBACK_QUESTION = (
 )
 
 
-def _input_object(payload: InterviewRequest, session) -> Dict[str, Any]:
-    # LLM 입력: {history: {...}} + {latestAnswer: ...} 이름 붙은 JSON 객체
+def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
+    # LLM 입력: Redis 세션 이력을 role/message JSON 객체로 + 직전 질문에 대한 새 답변
     input_obj: Dict[str, Any] = history_object(session.history)
     input_obj["latestAnswer"] = payload.current_answer or "답변 없음"
     return input_obj
@@ -74,14 +76,16 @@ def _render_message(data: Dict[str, Any], raw_text: str) -> str:
     return raw_text.strip()
 
 
-# 후속 질문 생성: Redis에 있는 값들을 갱신하면서 질문 생성
-async def generate_follow_up_question(payload: InterviewRequest) -> InterviewResponse:
-    session, created = await get_or_create_session(session_id=payload.session_id)
+# 후속 질문 생성: Redis 세션(session_id)의 질문/답변 이력을 프롬프트에 넣어 생성
+async def generate_follow_up_question(payload: FollowUpRequest) -> InterviewResponse:
+    session, created = await get_or_create_session(payload.session_id)
     used_fallback = created and payload.session_id is not None
 
+    # Redis 세션이 만료됐으면 프론트가 보내준 이전 기록으로 복구한다.
     if used_fallback and payload.previous_turns:
         session.history = list(payload.previous_turns)
 
+    # 직전 질문(마지막 턴)에 이번 요청의 답변을 채운다.
     if payload.current_answer and session.history:
         last_turn = session.history[-1]
         if not last_turn.answer:
@@ -130,12 +134,14 @@ async def generate_follow_up_question(payload: InterviewRequest) -> InterviewRes
 async def follow_up_from_history(
     applicant_id: str,
     previous_turns: list,
+    session_id: str | None = None,
     current_answer: str | None = None,
 ) -> InterviewResponse:
     return await generate_follow_up_question(
-        InterviewRequest(
+        FollowUpRequest(
             applicant_id=applicant_id,
-            current_answer=current_answer,
+            session_id=session_id or "",
+            current_answer=current_answer or "",
             previous_turns=previous_turns,
         )
     )
