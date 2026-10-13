@@ -108,7 +108,7 @@ def validate_answer_value(value: int, test: str) -> int:
             "PREF 답변은 validate_answer_value로 검증하지 않는다. preference_matching을 사용하세요.",
             field="PREF",
         )
-    # bool은 int의 하위 타입이라 True/False가 점수로 통과해버린다. 명시적으로 막는다.
+    # bool은 int의 하위 타입이라 True/False가 점수로 통과
     if isinstance(value, bool) or not isinstance(value, int):
         raise QuestionnaireValidationError(
             f"{test} 값은 정수여야 합니다. 입력값: {value!r}",
