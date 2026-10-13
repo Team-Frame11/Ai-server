@@ -5,12 +5,12 @@ from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ai.llm_client import create_llm
-from ai.llm_output import extract_json, json_text
-from server.schemas.interview import InterviewFinalRequest, InterviewFinalResponse
-from server.schemas.session import InterviewTurn
-from server.services.interview_session import clear_session, get_session, history_object
-from server.services.context import personality_object, profile_object
+from services.llm.client import create_llm
+from services.llm.json_utils import extract_json, json_text
+from models.session import InterviewTurn
+from schemas.interview import InterviewFinalRequest, InterviewFinalResponse
+from services.llm.context import personality_object, profile_object
+from services.interview.session import clear_session, get_session, history_object
 
 logger = logging.getLogger(__name__)
 
