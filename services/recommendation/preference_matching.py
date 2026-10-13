@@ -4,7 +4,7 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
-from ai.llm_output import json_text
+from services.llm.json_utils import json_text
 
 # 견종 특성 테이블 로드
 _TRAITS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "breed_traits.json")
@@ -13,7 +13,16 @@ with open(_TRAITS_PATH, encoding="utf-8") as _f:
 
 BREEDS: List[Dict[str, Any]] = _TRAITS["breeds"]
 
-# 질문 -> 견종 특성 매핑 및 가중치 (합계 100)
+# 견종 label -> 한국어명
+NAME_KO_BY_LABEL: Dict[str, str] = {b["label"]: b["nameKo"] for b in BREEDS}
+
+
+def breed_name_ko(label: str) -> Optional[str]:
+    """견종 label의 한국어명을 돌려준다. 특성표에 없으면 None."""
+    return NAME_KO_BY_LABEL.get(label)
+
+
+# 질문 -> 견종 특성 매핑 및 가중치
 WEIGHTS: Dict[str, int] = {
     "shedding": 20,   # Q1 털 빠짐
     "energy": 35,     # Q2 활동량
@@ -29,11 +38,11 @@ SIZE_PREFERENCE_MAP: Dict[str, List[str]] = {
     "any": ["small", "medium", "large"],
 }
 
-# 공간 답변 -> 견종 space 특성 허용 최대값 (답이 좁을수록 낮은 space 견종만 허용)
+# 공간 답변 -> 견종 space 특성 허용 최대값
 SPACE_ANSWER_MAP: Dict[str, int] = {
-    "narrow": 1,   # 원룸/작은 실내 -> space 1 이하만
-    "medium": 3,   # 일반 아파트 -> space 3 이하
-    "large": 5,    # 넓은 주택 -> 전부 허용
+    "narrow": 1,
+    "medium": 3,
+    "large": 5,
 }
 
 # 애정 표현 선호
@@ -151,9 +160,21 @@ def score_breeds(answers: Dict[str, Any], top_n: int = 5) -> List[Dict[str, Any]
     scored.sort(key=lambda x: x["matchScore"], reverse=True)
     return scored[:top_n]
 
+
+# PREF 답변만으로 알고리즘 1순위 견종을 고른다 (LLM 미사용).
+# 반환: score_breeds 항목 1개 (breed / nameKo / size / matchScore / traits)
+def recommend_top_breed(answers: Dict[str, Any]) -> Dict[str, Any]:
+    top = score_breeds(answers, top_n=1)
+    if not top:
+        raise PreferenceValidationError(
+            "선호 조건(공간/크기)에 맞는 견종 후보가 없습니다.",
+            field="livingSpace",
+        )
+    return top[0]
+
 # LLM에게 넘길 프롬프트
 def build_llm_context(answers: Dict[str, Any], top_n: int = 5) -> str:
-    from ai.recommendation.answer_labels import preference_answers_object
+    from services.recommendation.answer_labels import preference_answers_object
 
     candidates = score_breeds(answers, top_n=top_n)
     return json_text({
