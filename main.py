@@ -7,12 +7,12 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from server.core.redis import check_redis_connection
-from server.routers.interview import router as interview_router
-from server.routers.breed_analysis import router as breed_router
-from server.routers.personality_assessment import router as assessment_router
-from server.routers.animal_recommendation import router as animal_recommendation_router
-from server.services.questionnaire import QuestionnaireValidationError
+from api.breed_analysis import router as breed_router
+from api.breed_recommendation import router as breed_recommendation_router
+from api.interview import router as interview_router
+from api.personality_assessment import router as assessment_router
+from repositories.redis_client import check_redis_connection
+from services.assessment.questionnaire import QuestionnaireValidationError
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -67,14 +67,15 @@ def questionnaire_validation_exception(
 # POST /api/v1/ai/interview/finalize
 app.include_router(interview_router, prefix="/api/v1/ai/interview")
 
-# 성격검사 평가 결과 API
-# POST /api/v1/ai/assessment/test-result
+# 검사 채점 + AI 최종 피드백 API
+# POST /api/v1/ai/assessment/questionnaire/compute  (4개 검사 채점·저장 -> assessment_id)
+# POST /api/v1/ai/assessment/test-result            (assessment_id -> NEO/ANGER/PCLR AI 최종 피드백)
 app.include_router(assessment_router, prefix="/api/v1/ai/assessment")
 
-# 유기견 데이터 기반 AI 견종 추천
-# POST /api/v1/ai/animals/recommend
-app.include_router(animal_recommendation_router, prefix="/api/v1/ai/animals")
-
 # 견종 이미지 분석
-# POST /api/v1/ai/analyze/breed/breed
-app.include_router(breed_router, prefix="/api/v1/ai/analyze/breed")
+# POST /api/v1/ai/breed/analyze
+app.include_router(breed_router, prefix="/api/v1/ai/breed")
+
+# PREF 답변 기반 알고리즘 견종 추천 (LLM 미사용, ai 경로 아님)
+# POST /api/v1/breeds/recommend
+app.include_router(breed_recommendation_router, prefix="/api/v1/breeds")
