@@ -2,18 +2,18 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from server.schemas.interview import (
+from schemas.interview import (
     ApplicantProfile,
     PersonalityTestResult,
 )
+from services.assessment.questionnaire import QUESTIONS
 
 # 회원 상세정보 조회용 API URL 템플릿
 PROFILE_DETAIL_API_URL = "https://api.internal.example.com/v1/profiles/{id}"
 
 
-# 유무(bool) -> "있음/없음/미입력" 문구 변환
+# 유무 -> "있음/없음/미입력" 문구 변환
 def _yes_no(value: Optional[bool]) -> str:
-    """유무 조사 값을 사람이 읽는 문구로 바꾼다. (None은 미입력)"""
     if value is None:
         return "미입력"
     return "있음" if value else "없음"
@@ -52,7 +52,7 @@ def preference_object(preference: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not preference:
         return {}
 
-    from ai.recommendation.answer_labels import preference_answers_object
+    from services.recommendation.answer_labels import preference_answers_object
 
     return preference_answers_object(preference)
 
@@ -75,7 +75,8 @@ def personality_object(personality: Optional[PersonalityTestResult]) -> Dict[str
     def _scale(name: str, values: Optional[List[int]], note: str) -> Optional[Dict[str, Any]]:
         if not values:
             return None
-        return {"scores": values, "scale": note}
+        keys = list(QUESTIONS.get(name, {}).keys())
+        return {"keys": keys, "scores": values, "scale": note}
 
     neo = _scale("NEO", personality.neo, "1~5")
     anger = _scale("ANGER", personality.anger, "1~4")
