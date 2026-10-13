@@ -11,7 +11,7 @@ PREF_LABELS: Dict[str, Dict[str, str]] = {
 
 # PREF 답변을 JSON 객체로 변환
 def preference_answers_object(answers: Dict[str, Any]) -> Dict[str, Any]:
-    from server.services.questionnaire import QUESTIONS, order_items
+    from services.assessment.questionnaire import QUESTIONS, order_items
 
     question_texts = QUESTIONS["PREF"]
 
