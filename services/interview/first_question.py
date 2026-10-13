@@ -5,17 +5,21 @@ from typing import Any, Dict
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from ai.llm_client import create_llm
-from ai.llm_output import extract_json, json_text
-from server.services.context import personality_object, profile_object
-from server.services.interview_session import (
+from services.llm.client import create_llm
+from services.llm.json_utils import extract_json, json_text
+from models.session import InterviewTurn
+from schemas.interview import (
+    FirstQuestionRequest,
+    InterviewResponse,
+)
+from services.llm.context import personality_object, profile_object
+from services.interview.session import (
     append_turn_to_session,
     get_or_create_session,
 )
-from server.schemas.interview import (
-    InterviewRequest,
-    InterviewResponse,
-    InterviewTurn,
+from services.assessment.questionnaire import (
+    order_items,
+    validate_answer_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -32,7 +36,7 @@ SYSTEM_PROMPT = json_text({
     ),
     "rules": [
         "첫 질문이므로 지원자의 답변은 존재하지 않는다. 어떤 답변도 근거로 쓰지 않는다.",
-        "질문지(성격검사 NEO/ANGER/PCLR/PREF 결과)와 기본·상세 프로필(주거 공간/주소/"
+        "질문지(성격검사 NEO/ANGER/PCLR 답안)와 프로필(주거 공간/주소/"
         "직장/부재 시간/동거인 유무/반려동물 유무·수/알레르기 유무/자녀 유무/반려 경험)만"
         "근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
@@ -63,12 +67,39 @@ FALLBACK_QUESTION = (
 )
 
 
-# 첫 질문 생성 컨텍스트: 답변 없이 질문지(검사 결과) + 프로필 정보만 사용
-def _input_object(payload: InterviewRequest) -> Dict[str, Any]:
+# 3가지 검사(NEO/ANGER/PCLR) 답안 객체를 문항 순서대로 정렬+검증해 점수 리스트로 변환
+def _ordered_scores(answers: Dict[str, Any], test: str) -> list[int] | None:
+    raw = answers.get(test)
+    if not isinstance(raw, dict) or not raw:
+        return None
+    # 내부 상수(ORDER/SCALE/QUESTIONS)는 대문자 키("NEO" 등)라서 정규화한다
+    test = test.upper()
+    scores: list[int] = []
+    for key in order_items(test):
+        if key not in raw:
+            raise ValueError(f"{test} 검사의 누락된 문항: {key}")
+        scores.append(validate_answer_value(int(raw[key]), test))
+    return scores
+
+
+# 첫 질문 생성 컨텍스트: 답변 없이 검사 답안(NEO/ANGER/PCLR) + 프로필 정보만 사용
+def _input_object(payload: FirstQuestionRequest) -> Dict[str, Any]:
+    from schemas.interview import PersonalityTestResult
+
+    personality: Dict[str, Any] | None = None
+    neo = _ordered_scores(payload.answers, "neo")
+    anger = _ordered_scores(payload.answers, "anger")
+    pclr = _ordered_scores(payload.answers, "pclr")
+    if neo or anger or pclr:
+        personality = personality_object(
+            PersonalityTestResult(neo=neo, anger=anger, pclr=pclr)
+        )["personality"]
+
     input_obj: Dict[str, Any] = {
         "profile": profile_object(payload.profile)["profile"],
-        "personality": personality_object(payload.personality)["personality"],
     }
+    if personality is not None:
+        input_obj["personality"] = personality
     return input_obj
 
 
@@ -88,8 +119,9 @@ def _fallback_message(raw_text: str) -> str:
 
 
 # 첫 질문 생성 (Redis 세션 생성 + 질문 저장)
-async def generate_first_question(payload: InterviewRequest) -> InterviewResponse:
-    session, created = await get_or_create_session(session_id=payload.session_id)
+async def generate_first_question(payload: FirstQuestionRequest) -> InterviewResponse:
+    # 첫 질문이므로 항상 새 세션을 만든다 (기존 세션 재사용 금지)
+    session, created = await get_or_create_session(session_id=None)
 
     try:
         messages = [
@@ -104,7 +136,7 @@ async def generate_first_question(payload: InterviewRequest) -> InterviewRespons
         except Exception:
             message = _fallback_message(raw_text)
     except Exception as e:
-        # LLM 서버 미기동/응답 오류 시에도 면접을 시작할 수 있게 fallback 질문을 쓴다.
+        # LLM 서버 미기동/응답 오류 시에도 면접을 시작할 수 있게 fallback 질문을 씀
         logger.warning(
             "[first_question] LLM 질문 생성 실패, fallback 질문 사용: %s: %s",
             type(e).__name__, e,
@@ -113,8 +145,6 @@ async def generate_first_question(payload: InterviewRequest) -> InterviewRespons
 
     logger.info("[first_question] %s", message)
 
-    # 첫 질문 턴: 아직 답변이 없으므로 answer는 비워 둔다.
-    # (이 질문의 답변은 후속 질문 요청 때 current_answer로 채워진다)
     turn = InterviewTurn(question=message, answer=None)
     session = await append_turn_to_session(session, turn)
 
