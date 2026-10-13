@@ -1,9 +1,12 @@
 from typing import Any, Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
-from server.schemas.session import InterviewTurn
+from services.assessment.scoring_rules import neo_json, anger_json, pclr_json
+from models.session import InterviewTurn
+from schemas.frontend import FrontendRequestModel
 
-class ApplicantProfile(BaseModel):
+class ApplicantProfile(FrontendRequestModel):
     id: int = Field(..., description="식별자(PK)")
     living_space: Optional[str] = Field(None, description="주거 공간(예: 아파트/원룸/주택)")
     address: Optional[str] = Field(None, description="주소")
@@ -31,7 +34,7 @@ class ApplicantProfile(BaseModel):
     }}}
 
 # 성격검사 결과(json) 받기 위함
-class PersonalityTestResult(BaseModel):
+class PersonalityTestResult(FrontendRequestModel):
     raw: Optional[Dict[str, Any]] = None
     neo: Optional[List[int]] = None
     # 구 disc 자리: 선호/환경 검사 결과 (견종 매칭 등)
@@ -40,16 +43,61 @@ class PersonalityTestResult(BaseModel):
     pclr: Optional[List[int]] = None
     summary: Optional[str] = None
 
-# 후속 / 첫 질문 생성 API로 보내는 요청 데이터
-class InterviewRequest(BaseModel):
+# 첫 질문 생성 요청: applicant_id + 3가지 검사 답안(객체) + 프로필
+# (첫 질문이므로 이전 질문/답변, current_answer는 받지 않는다)
+class FirstQuestionRequest(FrontendRequestModel):
+    applicant_id: str
+    # 문항 key별 답안 객체 (예: {"responsibility": 4, ...})
+    answers: Dict[str, Any] = Field(default_factory=dict)
+    profile: Optional[ApplicantProfile] = None
+
+    model_config = {"json_schema_extra": {"example": {
+        "applicant_id": "user-1",
+        "answers": {
+            "neo": {"responsibility": 4, "planning": 3, "emotionalStability": 5, "empathy": 4, "adaptability": 3},
+            "anger": {"emotionControl": 3, "selfControl": 4, "impulseControl": 3, "stressManagement": 3, "frustrationTolerance": 4},
+            "pclr": {"empathy": 2, "responsibility": 2, "selfControl": 1, "commitment": 2, "respectForLife": 2},
+        },
+        "profile": {
+            "id": 1,
+            "living_space": "아파트",
+            "address": "서울시 강남구",
+            "workplace": "A회사",
+            "absence": 6,
+            "has_housemate": False,
+            "has_pet": False,
+            "pet_count": None,
+            "has_allergy": False,
+            "has_child": False,
+            "has_experience": True,
+        },
+    }}}
+
+# 후속 질문 생성 요청: Redis 세션(session_id)에 저장된 질문/답변 이력 기반
+class FollowUpRequest(FrontendRequestModel):
+    applicant_id: str
+    # Redis에 저장된 면접 세션 키. 이 값의 질문/답안 이력을 LLM 프롬프트에 넣음
+    session_id: str
+    # 직전 질문에 대한 지원자의 답변
+    current_answer: str
+    # Redis 세션 만료 시 대체용 이전 질문/답변 목록
+    previous_turns: Optional[List[InterviewTurn]] = None
+
+    model_config = {"json_schema_extra": {"example": {
+        "applicant_id": "user-1",
+        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
+        "current_answer": "아침 저녁으로 하루 두 번 산책시킬 계획입니다.",
+    }}}
+
+# 기존 공용 요청
+class InterviewRequest(FrontendRequestModel):
     applicant_id: str
     session_id: Optional[str] = None
-    # 첫 질문 생성 때만 필요 (후속 질문은 Redis 세션 기록으로 대체 가능)
+
     profile: Optional[ApplicantProfile] = None
     personality: Optional[PersonalityTestResult] = None
     current_answer: Optional[str] = None
 
-    # Redis 세션이 만료됐거나 없을 때 대비용
     previous_turns: Optional[List[InterviewTurn]] = None
 
     model_config = {"json_schema_extra": {"example": {
@@ -67,7 +115,36 @@ class InterviewRequest(BaseModel):
             "has_child": False,
             "has_experience": True,
         },
-        "current_answer": "아침 저녁으로 하루 두 번 산책시킬 계획입니다.",
+        "personalityAnalysis": {
+            "NEO": {
+                # "responsibility": ,
+                # "planning": ,
+                # "emotionalStability": ,
+                # "empathy": ,
+                # "adaptability": ,
+                # "brief_analyze":
+                "ex_neo": neo_json
+            },
+            "ANGER": {
+                # "emotionControl":,
+                # "selfControl":,
+                # "impulseControl":,
+                # "stressManagement":,
+                # "frustrationTolerance":,
+                # "brief_analyze":
+                "ex_anger": anger_json
+            },
+            "PCLR": {
+                # "empathy":,
+                # "responsibility":,
+                # "selfControl":,
+                # "commitment":,
+                # "respectForLife":,
+                # "brief_analyze":
+                "ex_pclr": pclr_json
+            },
+        },
+        "current_answer": None,
     }}}
 
 # 질문 생성 API가 돌려주는 응답 데이터
@@ -81,9 +158,9 @@ class InterviewResponse(BaseModel):
     turn_index: Optional[int] = None
 
 # 면접 종료 API로 보내는 요청 데이터
-class InterviewFinalRequest(BaseModel):
+class InterviewFinalRequest(FrontendRequestModel):
     applicant_id: str
-    # 최종 피드백을 만들 면접 세션(첫 질문 응답으로 받은 UUID)
+    # 최종 피드백을 만들 면접 세션
     session_id: Optional[str] = None
     finalize_reason: Optional[str] = None
     # 프론트가 종료 시점에 추가로 남기고 싶은 메모가 있으면 여기에 담을 수 있음
