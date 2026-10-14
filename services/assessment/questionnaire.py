@@ -32,7 +32,7 @@ QUESTIONS: Dict[str, Dict[str, str]] = {
         "selfControl": "충동으로 무책임한 행동을 하지 않는다.",
         "commitment": "생애 전체 의무에 대한 약속을 잘 지킨다.",
         "respectForLife": "대상을 자신의 이익을 위한 도구로 이용하지 않는다.",
-    },
+    }
 }
 
 # 답변
