@@ -13,7 +13,6 @@ class BreedAnalyzeItem(FrontendRequestModel):
 class BreedAnalysisRequest(FrontendRequestModel):
     breeds: list[BreedAnalyzeItem]
 
-
 # 분석 결과 1건 (고유값 + 판별된 품종 한국어명)
 class BreedResultItem(BaseModel):
     id: int = Field(..., description="요청의 고유값과 동일", examples=[1])
