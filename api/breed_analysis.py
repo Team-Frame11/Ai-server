@@ -1,17 +1,19 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 
-from schemas.breed import BreedAnalysisRequest, BreedAnalysisResponse
-from services.recommendation.breed_analysis import analyze_breed_images
+from schemas.breed import BreedAnalysisRequest
+from services.recommendation.breed_analysis import analyze_and_callback
 
 router = APIRouter()
 
 breed_router = router
 
 
-# 이미지 URL 목록(base64 아님)을 받아 각 견종 분류 결과를 고유값과 함께 반환
-@router.post("/analyze", response_model=BreedAnalysisResponse)
-def analyze_breed(payload: BreedAnalysisRequest) -> BreedAnalysisResponse:
+# 즉시 200 ACK 후 백그라운드에서 분석 -> 콜백 URL로 POST
+@router.post("/analyze", status_code=200)
+def analyze_breed(payload: BreedAnalysisRequest, background_tasks: BackgroundTasks):
     if not payload.breeds:
         raise HTTPException(status_code=400, detail="분석할 이미지가 없습니다.")
 
-    return analyze_breed_images(payload)
+    background_tasks.add_task(analyze_and_callback, payload)
+
+    return {"ok": True}
