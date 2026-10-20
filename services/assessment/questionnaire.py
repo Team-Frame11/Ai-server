@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Dict, List
 
 # 질문지
 QUESTIONS: Dict[str, Dict[str, str]] = {
@@ -80,19 +80,9 @@ class QuestionnaireValidationError(ValueError):
         self.detail = detail
 
 
-# 검사 1개의 문항 (key, 텍스트) 목록을 순서대로 반환
-def questionnaire_items(test: str) -> List[Tuple[str, str]]:
-    items = QUESTIONS.get(test, {})
-    return [(key, items[key]) for key in ORDER.get(test, list(items.keys()))]
-
-
 # 검사 1개의 문항 key 순서만 반환
 def order_items(test: str) -> List[str]:
     return ORDER.get(test, list(QUESTIONS.get(test, {}).keys()))
-
-# 프론트한테 전달하는 용도
-def all_questionnaire_items() -> Dict[str, List[Tuple[str, str]]]:
-    return {t: questionnaire_items(t) for t in TEST_ORDER}
 
 # 역문항 점수 계산법
 def apply_reverse_key(raw_value: int, key: str, test: str) -> int:
