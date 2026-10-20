@@ -14,6 +14,7 @@ from schemas.interview import (
 )
 from services.interview.session import (
     append_turn_to_session,
+    check_session_owner,
     get_or_create_session,
     history_object,
 )
@@ -78,7 +79,15 @@ def _render_message(data: Dict[str, Any], raw_text: str) -> str:
 
 # 후속 질문 생성: Redis 세션(session_id)의 질문/답변 이력을 프롬프트에 넣어 생성
 async def generate_follow_up_question(payload: FollowUpRequest) -> InterviewResponse:
-    session, created = await get_or_create_session(payload.session_id)
+    session, created = await get_or_create_session(
+        payload.session_id,
+        payload.applicant_id,
+    )
+    check_session_owner(session, payload.applicant_id)
+    if payload.applicant_id and not session.applicant_id:
+        session.applicant_id = payload.applicant_id
+    # session_id만 온 요청도 응답에는 실제 세션 소유자를 채워 준다.
+    applicant_id = session.applicant_id or payload.applicant_id or "unknown"
     used_fallback = created and payload.session_id is not None
 
     # Redis 세션이 만료됐으면 프론트가 보내준 이전 기록으로 복구한다.
@@ -117,7 +126,7 @@ async def generate_follow_up_question(payload: FollowUpRequest) -> InterviewResp
     session = await append_turn_to_session(session, turn)
 
     return InterviewResponse(
-        applicant_id=payload.applicant_id,
+        applicant_id=applicant_id,
         message=message,
         session_id=session.session_id,
         notes=(
