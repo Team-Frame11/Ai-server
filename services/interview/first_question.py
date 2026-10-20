@@ -7,15 +7,19 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from services.llm.client import create_llm
 from services.llm.json_utils import extract_json, json_text
-from models.session import InterviewTurn
+from models.session import InterviewSession, InterviewTurn
 from schemas.interview import (
+    ApplicantProfile,
     FirstQuestionRequest,
     InterviewResponse,
 )
 from services.llm.context import personality_object, profile_object
 from services.interview.session import (
     append_turn_to_session,
+    check_session_owner,
     get_or_create_session,
+    normalize_applicant_id,
+    save_session,
 )
 from services.assessment.questionnaire import (
     order_items,
@@ -83,20 +87,32 @@ def _ordered_scores(answers: Dict[str, Any], test: str) -> list[int] | None:
 
 
 # 첫 질문 생성 컨텍스트: 답변 없이 검사 답안(NEO/ANGER/PCLR) + 프로필 정보만 사용
-def _input_object(payload: FirstQuestionRequest) -> Dict[str, Any]:
+# payload에 답안이 없으면 같은 session_id에 저장된 검사 답안/프로필을 사용한다.
+def _input_object(
+    payload: FirstQuestionRequest,
+    session: InterviewSession | None = None,
+) -> Dict[str, Any]:
     from schemas.interview import PersonalityTestResult
 
+    answers = payload.answers
+    if not answers and session is not None:
+        answers = session.assessment.raw_answers
+
+    profile = payload.profile
+    if profile is None and session is not None and session.assessment.profile:
+        profile = ApplicantProfile(**session.assessment.profile)
+
     personality: Dict[str, Any] | None = None
-    neo = _ordered_scores(payload.answers, "neo")
-    anger = _ordered_scores(payload.answers, "anger")
-    pclr = _ordered_scores(payload.answers, "pclr")
+    neo = _ordered_scores(answers, "neo")
+    anger = _ordered_scores(answers, "anger")
+    pclr = _ordered_scores(answers, "pclr")
     if neo or anger or pclr:
         personality = personality_object(
             PersonalityTestResult(neo=neo, anger=anger, pclr=pclr)
         )["personality"]
 
     input_obj: Dict[str, Any] = {
-        "profile": profile_object(payload.profile)["profile"],
+        "profile": profile_object(profile)["profile"],
     }
     if personality is not None:
         input_obj["personality"] = personality
@@ -118,15 +134,50 @@ def _fallback_message(raw_text: str) -> str:
     return text or FALLBACK_QUESTION
 
 
-# 첫 질문 생성 (Redis 세션 생성 + 질문 저장)
+# 첫 질문 생성 (통합 세션 재사용/생성 + 질문 저장)
 async def generate_first_question(payload: FirstQuestionRequest) -> InterviewResponse:
-    # 첫 질문이므로 항상 새 세션을 만든다 (기존 세션 재사용 금지)
-    session, created = await get_or_create_session(session_id=None)
+    # session_id가 있으면 그 통합 세션을 사용하고,
+    # 없으면 applicant_id의 진행 중 세션을 재사용한다.
+    session, created = await get_or_create_session(
+        payload.session_id,
+        payload.applicant_id,
+    )
+    check_session_owner(session, payload.applicant_id)
+    if payload.applicant_id and not session.applicant_id:
+        session.applicant_id = payload.applicant_id
+    # session_id만 온 요청도 응답에는 실제 세션 소유자를 채워 준다.
+    applicant_id = session.applicant_id or payload.applicant_id or "unknown"
+
+    # 첫 질문 요청에 검사 답안/프로필이 함께 오면 세션에도 남긴다.
+    # (검사 제출 API를 거치지 않아도 이후 follow-up/최종 피드백이 같은 세션 데이터를 본다.)
+    if payload.answers:
+        session.assessment.raw_answers = dict(payload.answers)
+    if payload.profile is not None:
+        session.assessment.profile = payload.profile.model_dump()
+
+    # 같은 세션에서 first를 재호출해도 질문이 중복 생성되지 않게 한다.
+    # 아직 답변을 기다리는 질문이 있으면 그 질문을 그대로 돌려준다.
+    if session.history:
+        pending = next(
+            (turn for turn in reversed(session.history) if turn.answer is None),
+            session.history[0],
+        )
+        await save_session(session)
+        return InterviewResponse(
+            applicant_id=applicant_id,
+            message=pending.question,
+            session_id=session.session_id,
+            notes=(
+                "이미 진행 중인 세션의 질문을 반환했습니다. "
+                "다음 질문은 /questions/follow-up을 사용하세요."
+            ),
+            turn_index=len(session.history),
+        )
 
     try:
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=json_text(_input_object(payload))),
+            HumanMessage(content=json_text(_input_object(payload, session))),
         ]
         response = await LLM.ainvoke(messages)
         raw_text = response.content
@@ -149,7 +200,7 @@ async def generate_first_question(payload: FirstQuestionRequest) -> InterviewRes
     session = await append_turn_to_session(session, turn)
 
     return InterviewResponse(
-        applicant_id=payload.applicant_id,
+        applicant_id=applicant_id,
         message=message,
         session_id=session.session_id,
         notes="첫 질문 생성 완료. 이후 follow-up 요청 때 이 session_id를 함께 보내세요.",
