@@ -46,13 +46,19 @@ class PersonalityTestResult(FrontendRequestModel):
 # 첫 질문 생성 요청: applicant_id + 3가지 검사 답안(객체) + 프로필
 # (첫 질문이므로 이전 질문/답변, current_answer는 받지 않는다)
 class FirstQuestionRequest(FrontendRequestModel):
-    applicant_id: str
+    # session_id만으로도 동작한다. 없으면 applicant_id의 진행 중 세션을
+    # 재사용하거나 새로 발급하고, 응답의 applicant_id는 세션 소유자에서 채운다.
+    applicant_id: Optional[str] = None
+    # 최초 세션 발급 API에서 받은 session_id.
+    # 없으면 applicant_id의 진행 중 세션을 재사용하거나 새로 발급한다.
+    session_id: Optional[str] = None
     # 문항 key별 답안 객체 (예: {"responsibility": 4, ...})
     answers: Dict[str, Any] = Field(default_factory=dict)
     profile: Optional[ApplicantProfile] = None
 
     model_config = {"json_schema_extra": {"example": {
         "applicant_id": "user-1",
+        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
         "answers": {
             "neo": {"responsibility": 4, "planning": 3, "emotionalStability": 5, "empathy": 4, "adaptability": 3},
             "anger": {"emotionControl": 3, "selfControl": 4, "impulseControl": 3, "stressManagement": 3, "frustrationTolerance": 4},
@@ -75,9 +81,10 @@ class FirstQuestionRequest(FrontendRequestModel):
 
 # 후속 질문 생성 요청: Redis 세션(session_id)에 저장된 질문/답변 이력 기반
 class FollowUpRequest(FrontendRequestModel):
-    applicant_id: str
-    # Redis에 저장된 면접 세션 키. 이 값의 질문/답안 이력을 LLM 프롬프트에 넣음
-    session_id: str
+    # session_id만으로도 동작한다. 없으면 applicant_id의 진행 중 세션을 사용한다.
+    applicant_id: Optional[str] = None
+    # 통합 세션 키. 없으면 applicant_id의 진행 중 세션을 사용한다.
+    session_id: Optional[str] = None
     # 직전 질문에 대한 지원자의 답변
     current_answer: str
     # Redis 세션 만료 시 대체용 이전 질문/답변 목록
@@ -159,7 +166,8 @@ class InterviewResponse(BaseModel):
 
 # 면접 종료 API로 보내는 요청 데이터
 class InterviewFinalRequest(FrontendRequestModel):
-    applicant_id: str
+    # session_id만으로도 동작한다. applicant_id는 소유자 검증용으로 함께 보낼 수 있다.
+    applicant_id: Optional[str] = None
     # 최종 피드백을 만들 면접 세션
     session_id: Optional[str] = None
     finalize_reason: Optional[str] = None
