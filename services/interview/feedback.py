@@ -10,7 +10,8 @@ from services.llm.json_utils import extract_json, json_text
 from models.session import InterviewTurn
 from schemas.interview import InterviewFinalRequest, InterviewFinalResponse
 from services.llm.context import personality_object, profile_object
-from services.interview.session import clear_session, get_session, history_object
+from services.interview.session import clear_session, get_session, history_object, normalize_applicant_id
+from services.session_errors import SessionOwnerMismatchError
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +106,13 @@ async def generate_final_feedback(
     }
 
     session = await get_session(session_id)
+    request_owner = normalize_applicant_id(applicant_id)
+    session_owner = normalize_applicant_id(session.applicant_id) if session else None
+    if request_owner and session_owner and session_owner != request_owner:
+        raise SessionOwnerMismatchError(
+            f"session_id={session_id}는 applicant_id={session_owner}의 세션입니다. "
+            f"요청 applicant_id={request_owner}"
+        )
     turns: List[InterviewTurn] = session.history if session else []
     sources_used["interview_history"] = bool(turns)
 
@@ -146,21 +154,36 @@ async def generate_final_feedback(
 
     logger.info("[final_feedback] 최종 피드백 생성 완료 (turns=%d)", len(turns))
 
+    # 통합 세션(검사지 + 면접)이면 품종 추천/최종 피드백을 위해 남겨 둔다.
+    unified_session = bool(session is not None and session.assessment.assessment_id)
+    if unified_session:
+        notes = (
+            "프로필 + 성격검사 + 면접 기록을 종합한 최종 피드백입니다. "
+            "검사지/면접 통합 세션이므로 이후 품종 추천을 위해 세션을 유지합니다."
+        )
+    else:
+        notes = (
+            "프로필 + 성격검사 + 면접 기록을 종합한 최종 피드백입니다. "
+            "세션이 삭제됩니다."
+        )
+
     result = InterviewFinalResponse(
-        applicant_id=applicant_id or session_id,
+        applicant_id=(
+            applicant_id
+            or (session.applicant_id if session is not None else None)
+            or session_id
+        ),
         session_id=session_id,
         summary=summary,
         question_count=len(turns),
         recommendation=recommendation,
-        notes=(
-            "프로필 + 성격검사 + 면접 기록을 종합한 최종 피드백입니다. "
-            "세션이 삭제됩니다."
-        ),
-        session_cleared=True,
+        notes=notes,
+        session_cleared=not unified_session,
         sources_used=sources_used,
     )
 
-    await clear_session(session_id)
+    if not unified_session:
+        await clear_session(session_id)
 
     return result
 
