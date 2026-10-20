@@ -154,12 +154,14 @@ def score_anger(answers: List[int]) -> TestResult:
     analysis = build_analysis(keys, scores)
 
     # 공격성 위험도 판정
+    # 이 검사는 "답답해도 물건을 던지거나 소리 지르지 않는다" 같은 억제 문항이므로
+    # 백분율이 높을수록 공격성이 낮은(안전한) 사람이다.
     if percent >= ANGER_RISK_HIGH:
-        grade, comment = "위험", "공격성 높음: 양육 부적합"
+        grade, comment = "안전", "공격성 낮음: 양육 적합"
     elif percent >= ANGER_RISK_MID:
         grade, comment = "주의", "공격성 보통: 주의 필요"
     else:
-        grade, comment = "안전", "공격성 낮음: 양육 적합"
+        grade, comment = "위험", "공격성 높음: 양육 부적합"
 
     ANGER_FINAL = TestResult(
         name="공격성향",
@@ -294,6 +296,38 @@ def to_json_data(final: FinalResult) -> dict:
     return {
         "personalityAnalysis": personality_analysis,
         "verdict": verdict,
+    }
+
+
+# ===== 프론트엔드 간단 채점 응답 =====
+# {"neo": 80, "anger": 100, "pclr": 70, "total": false} 형태의 NEO/ANGER/PCLR 요약을 만든다.
+# PREF 점수는 questionnaire_scoring에서 별도로 붙인다.
+#
+# 점수는 각 검사의 백분율(index)을 정수로 반올림한 값이며, 세 검사 모두
+# "값이 높을수록 좋다"로 방향을 통일한다.
+#   - neo:   NEO-PI 백분율       (책임감·계획성 등 양육 역량, 높을수록 좋음)
+#   - anger: 공격성 억제 백분율   (높을수록 공격성 낮음)
+#   - pclr:  PCL-R 백분율        (높을수록 안전, 위험도 = 100 - pclr)
+#
+# total은 입양 가능 여부로, 아래 중 하나라도 해당하면 false(부적격)이다.
+#   1. PCL-R 위험도(risk = 100 - pclr 백분율) >= PCLR_RISK_EXTREME(70) : 극위험군, 학대 위험
+#   2. anger 백분율 < ANGER_RISK_MID(50)                             : 공격성 관리 위험군
+#   3. 세 검사 평균(overall) < ANGER_RISK_MID(50)                    : 전반적 준비 부족
+def simple_adoption_summary(final: FinalResult) -> Dict[str, object]:
+    neo, anger, pclr = final.tests[0], final.tests[1], final.tests[2]
+    pclr_risk = round(100 - pclr.index, 1)
+
+    total = not (
+        pclr_risk >= PCLR_RISK_EXTREME
+        or anger.index < ANGER_RISK_MID
+        or final.overall < ANGER_RISK_MID
+    )
+
+    return {
+        "neo": int(round(neo.index)),
+        "anger": int(round(anger.index)),
+        "pclr": int(round(pclr.index)),
+        "total": bool(total),
     }
 
 # #테스트
