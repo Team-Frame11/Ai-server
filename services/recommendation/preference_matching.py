@@ -148,6 +148,7 @@ def score_breeds(answers: Dict[str, Any], top_n: int = 5) -> List[Dict[str, Any]
             "breed": breed["label"],
             "nameKo": breed["nameKo"],
             "size": breed["size"],
+            "weightKg": breed["weightKg"],
             "matchScore": score,
             "traits": {
                 "shedding": breed["shedding"],
@@ -171,6 +172,14 @@ def recommend_top_breed(answers: Dict[str, Any]) -> Dict[str, Any]:
             field="livingSpace",
         )
     return top[0]
+
+
+# PREF 답변으로 계산한 최우선 견종 적합도(0~100). 후보가 없으면 0.
+def preference_fit_score(answers: Dict[str, Any]) -> int:
+    top = score_breeds(answers, top_n=1)
+    if not top:
+        return 0
+    return int(round(top[0]["matchScore"]))
 
 # LLM에게 넘길 프롬프트
 def build_llm_context(answers: Dict[str, Any], top_n: int = 5) -> str:
