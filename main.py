@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from api.breed_analysis import router as breed_router
 from api.breed_recommendation import router as breed_recommendation_router
 from api.interview import router as interview_router
-from api.personality_assessment import router as assessment_router
+from api.personality_assessment import router as assessment_router, scoring_router
 from repositories.redis_client import check_redis_connection
 from services.assessment.questionnaire import QuestionnaireValidationError
 
@@ -67,15 +67,18 @@ def questionnaire_validation_exception(
 # POST /api/v1/ai/interview/finalize
 app.include_router(interview_router, prefix="/api/v1/ai/interview")
 
-# 검사 채점 + AI 최종 피드백 API
-# POST /api/v1/ai/assessment/questionnaire/compute  (4개 검사 채점·저장 -> assessment_id)
-# POST /api/v1/ai/assessment/test-result            (assessment_id -> NEO/ANGER/PCLR AI 최종 피드백)
+# 알고리즘 검사 채점 API (AI 미사용)
+# POST /api/v1/assessment (4개 검사 채점·저장 -> 점수 요약 + assessment_id)
+app.include_router(scoring_router, prefix="/api/v1/assessment")
+
+# AI 최종 피드백 API
+# POST /api/v1/ai/assessment/test-result (assessment_id -> NEO/ANGER/PCLR AI 최종 피드백)
 app.include_router(assessment_router, prefix="/api/v1/ai/assessment")
 
 # 견종 이미지 분석
 # POST /api/v1/ai/breed/analyze
 app.include_router(breed_router, prefix="/api/v1/ai/breed")
 
-# PREF 답변 기반 알고리즘 견종 추천 (LLM 미사용, ai 경로 아님)
-# POST /api/v1/breeds/recommend
-app.include_router(breed_recommendation_router, prefix="/api/v1/breeds")
+# PREF 알고리즘 후보 + AI 성격 분석/NEO·ANGER·PCLR·프로필·AI 면접 기반 LLM 견종 추천
+# POST /api/v1/ai/breeds/recommend
+app.include_router(breed_recommendation_router, prefix="/api/v1/ai/breeds")
