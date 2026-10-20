@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from models.session import InterviewTurn
 from schemas.frontend import FrontendRequestModel
@@ -64,19 +64,30 @@ class VerdictItem(BaseModel):
     }}}
 
 
-# 최종 피드백 요청: 검사 제출(questionnaire/compute) 때 받은 assessment_id로
-# 저장된 NEO/ANGER/PCLR 결과를 꺼내 AI 최종 피드백을 만듬
+# 최종 피드백 요청: 통합 session_id를 우선 사용하고,
+# 예전 클라이언트를 위해 assessment_id도 계속 받는다.
 class FinalFeedbackRequest(FrontendRequestModel):
-    assessment_id: str
-    # AI 면접 기록: session_id(Redis) 또는 previous_turns 중 하나로 넘긴다.
+    # 통합 세션 키. 검사지 + AI 면접 기록을 한 번에 조회한다.
     session_id: Optional[str] = None
+    # 하위 호환: 새 흐름에서는 assessment_id == session_id
+    assessment_id: Optional[str] = None
+    # session_id/assessment_id가 없을 때 applicant_id의 진행 중 세션을 찾는다.
+    applicant_id: Optional[str] = None
+    # AI 면접 기록: session_id(Redis) 또는 previous_turns 중 하나로 넘긴다.
     previous_turns: Optional[List[InterviewTurn]] = None
     # AI 성격 분석에 함께 쓸 회원 상세 프로필 (없으면 제출 때 저장된 값 사용)
     profile: Optional[ApplicantProfile] = None
 
+    @model_validator(mode="after")
+    def _require_identifier(self):
+        if not (self.session_id or self.assessment_id or self.applicant_id):
+            raise ValueError("session_id, assessment_id, applicant_id 중 하나는 필요합니다.")
+        return self
+
     model_config = {"json_schema_extra": {"example": {
+        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
         "assessment_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "session_id": "b7d1e2c3-4a5f-6789-abcd-ef0123456789",
+        "applicant_id": "user-1",
         "previous_turns": [
             {
                 "question": "반려동물과 함께 지내면 하루 일과가 어떻게 달라질 것 같으세요?",
@@ -106,6 +117,8 @@ class FinalFeedbackRequest(FrontendRequestModel):
 # 최종 피드백 응답: 저장된 3개 검사(NEO/ANGER/PCLR)로 만든 AI 성격 분석 + 알고리즘 판정
 class FinalFeedbackResponse(BaseModel):
     applicant_id: str
+    # 통합 세션 키와 (하위 호환용) 검사 결과 키
+    session_id: str
     assessment_id: str
     personalityAnalysis: PersonalityAnalysisAI
     verdict: VerdictItem
