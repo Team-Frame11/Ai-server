@@ -5,17 +5,15 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+# 설문 채점 결과를 옮길 때 쓰는 DTO.
+# 유일한 식별자는 assessment_id 하나이며, 저장은 InterviewSession으로 한다.
 class AssessmentRecord(BaseModel):
     assessment_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    # 통합 세션에서는 assessment_id == session_id로 운용한다.
-    # 예전 assessment:{id} 데이터를 읽을 때를 위해 optional로 둔다.
-    session_id: Optional[str] = None
-    applicant_id: str
     # 문항 순서대로 정렬 + 역문항 반영된 원점수
     neo: List[int] = Field(default_factory=list)
     anger: List[int] = Field(default_factory=list)
     pclr: List[int] = Field(default_factory=list)
-    # 검증된 PREF 답변 (품종 추천(/api/v1/ai/breeds/recommend)에 사용)
+    # 검증된 PREF 답변 (품종 추천에 사용)
     preference: Dict[str, Any] = Field(default_factory=dict)
     # LLM이 문항 key를 그대로 볼 수 있도록 보관하는 원본 답안
     raw_answers: Dict[str, Any] = Field(default_factory=dict)
