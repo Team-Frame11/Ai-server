@@ -11,19 +11,25 @@ from models.session import InterviewSession, InterviewTurn
 from schemas.interview import (
     ApplicantProfile,
     FirstQuestionRequest,
-    InterviewResponse,
 )
-from services.llm.context import personality_object, profile_object
+from schemas.interview_flow import InterviewFlowResponse
+from services.llm.context import (
+    personality_from_answers,
+    preference_object,
+    profile_object,
+    scored_assessment_object,
+)
+from services.interview.flow import (
+    InterviewCompletedError,
+    asked_count,
+    is_interview_complete,
+    pending_turn,
+    question_response,
+    resolve_interview_session,
+)
 from services.interview.session import (
     append_turn_to_session,
-    check_session_owner,
-    get_or_create_session,
-    normalize_applicant_id,
     save_session,
-)
-from services.assessment.questionnaire import (
-    order_items,
-    validate_answer_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,12 +41,12 @@ LLM = create_llm(500)
 SYSTEM_PROMPT = json_text({
     "role": "유기견 입양 상담 전문가",
     "task": (
-        "지원자 정보의 첫 인상을 파악하고, 입양 적합성 판단에 도움이 될 "
-        "첫 번째 질문 하나를 만든다."
+        "Redis에 저장된 설문 답안(NEO/ANGER/PCLR/PREF)과 지원자 프로필을 읽고, "
+        "입양 적합성 판단에 도움이 될 첫 번째 질문 하나를 만든다."
     ),
     "rules": [
-        "첫 질문이므로 지원자의 답변은 존재하지 않는다. 어떤 답변도 근거로 쓰지 않는다.",
-        "질문지(성격검사 NEO/ANGER/PCLR 답안)와 프로필(주거 공간/주소/"
+        "첫 질문이므로 지원자의 면접 답변은 존재하지 않는다. 어떤 답변도 근거로 쓰지 않는다.",
+        "설문 답안(성격검사 NEO/ANGER/PCLR, 선호도 PREF)과 프로필(주거 공간/주소/"
         "직장/부재 시간/동거인 유무/반려동물 유무·수/알레르기 유무/자녀 유무/반려 경험)만"
         "근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
@@ -49,8 +55,8 @@ SYSTEM_PROMPT = json_text({
         "적절한 공감 한마디와 함께 질문을 제시한다(총 2마디 느낌).",
         "첫 질문이므로 너무 한 번에 많은 것을 묻지 말고, 지원자 상황을 더 잘 "
         "이해하기 위한 핵심 질문 1개로 시작한다.",
-        "성격검사 결과는 질문 방향을 잡는 데만 활용하고, 점수를 그대로 인용하거나 "
-        "판단 문구를 만들어내지는 않는다.",
+        "성격검사 결과와 알고리즘 채점 결과(scoredAssessment)는 질문 방향을 잡는 데만 "
+        "활용하고, 점수를 그대로 인용하거나 판단 문구를 만들어내지는 않는다.",
     ],
     "outputFormat": {
         "type": "json",
@@ -71,51 +77,39 @@ FALLBACK_QUESTION = (
 )
 
 
-# 3가지 검사(NEO/ANGER/PCLR) 답안 객체를 문항 순서대로 정렬+검증해 점수 리스트로 변환
-def _ordered_scores(answers: Dict[str, Any], test: str) -> list[int] | None:
-    raw = answers.get(test)
-    if not isinstance(raw, dict) or not raw:
-        return None
-    # 내부 상수(ORDER/SCALE/QUESTIONS)는 대문자 키("NEO" 등)라서 정규화한다
-    test = test.upper()
-    scores: list[int] = []
-    for key in order_items(test):
-        if key not in raw:
-            raise ValueError(f"{test} 검사의 누락된 문항: {key}")
-        scores.append(validate_answer_value(int(raw[key]), test))
-    return scores
-
-
-# 첫 질문 생성 컨텍스트: 답변 없이 검사 답안(NEO/ANGER/PCLR) + 프로필 정보만 사용
-# payload에 답안이 없으면 같은 session_id에 저장된 검사 답안/프로필을 사용한다.
+# 첫 질문 생성 컨텍스트: 답변 없이 설문 답안 + 프로필 정보만 사용
+# payload에 답안이 없으면 같은 assessment_id에 저장된 설문 답안/프로필을 사용한다.
 def _input_object(
     payload: FirstQuestionRequest,
-    session: InterviewSession | None = None,
+    session: InterviewSession,
 ) -> Dict[str, Any]:
-    from schemas.interview import PersonalityTestResult
-
-    answers = payload.answers
-    if not answers and session is not None:
-        answers = session.assessment.raw_answers
+    answers = payload.answers or session.assessment.raw_answers
 
     profile = payload.profile
-    if profile is None and session is not None and session.assessment.profile:
+    if profile is None and session.assessment.profile:
         profile = ApplicantProfile(**session.assessment.profile)
 
-    personality: Dict[str, Any] | None = None
-    neo = _ordered_scores(answers, "neo")
-    anger = _ordered_scores(answers, "anger")
-    pclr = _ordered_scores(answers, "pclr")
-    if neo or anger or pclr:
-        personality = personality_object(
-            PersonalityTestResult(neo=neo, anger=anger, pclr=pclr)
-        )["personality"]
+    personality = personality_from_answers(answers)
 
     input_obj: Dict[str, Any] = {
         "profile": profile_object(profile)["profile"],
     }
     if personality is not None:
         input_obj["personality"] = personality
+
+    scored = scored_assessment_object(
+        session.assessment.neo,
+        session.assessment.anger,
+        session.assessment.pclr,
+        session.assessment.preference,
+    )
+    if scored is not None:
+        input_obj["scoredAssessment"] = scored
+
+    preference = preference_object(session.assessment.preference)
+    if preference:
+        input_obj["preference"] = preference["preference"]
+
     return input_obj
 
 
@@ -134,45 +128,41 @@ def _fallback_message(raw_text: str) -> str:
     return text or FALLBACK_QUESTION
 
 
-# 첫 질문 생성 (통합 세션 재사용/생성 + 질문 저장)
-async def generate_first_question(payload: FirstQuestionRequest) -> InterviewResponse:
-    # session_id가 있으면 그 통합 세션을 사용하고,
-    # 없으면 applicant_id의 진행 중 세션을 재사용한다.
-    session, created = await get_or_create_session(
-        payload.session_id,
-        payload.applicant_id,
+# 첫 질문 생성 (assessment_id로 설문/프로필 조회 + 질문 저장)
+async def generate_first_question(
+    payload: FirstQuestionRequest,
+) -> InterviewFlowResponse:
+    session = await resolve_interview_session(
+        assessment_id=payload.assessment_id,
     )
-    check_session_owner(session, payload.applicant_id)
-    if payload.applicant_id and not session.applicant_id:
-        session.applicant_id = payload.applicant_id
-    # session_id만 온 요청도 응답에는 실제 세션 소유자를 채워 준다.
-    applicant_id = session.applicant_id or payload.applicant_id or "unknown"
 
-    # 첫 질문 요청에 검사 답안/프로필이 함께 오면 세션에도 남긴다.
+    # 첫 질문 요청에 설문 답안/프로필이 함께 오면 세션에도 남긴다.
     # (검사 제출 API를 거치지 않아도 이후 follow-up/최종 피드백이 같은 세션 데이터를 본다.)
     if payload.answers:
-        session.assessment.raw_answers = dict(payload.answers)
+        merged = dict(session.assessment.raw_answers)
+        merged.update(payload.answers)
+        session.assessment.raw_answers = merged
     if payload.profile is not None:
         session.assessment.profile = payload.profile.model_dump()
 
     # 같은 세션에서 first를 재호출해도 질문이 중복 생성되지 않게 한다.
-    # 아직 답변을 기다리는 질문이 있으면 그 질문을 그대로 돌려준다.
     if session.history:
-        pending = next(
-            (turn for turn in reversed(session.history) if turn.answer is None),
-            session.history[0],
-        )
+        # 4문항이 모두 끝났으면 질문 대신 최종 결과를 안내한다.
+        if is_interview_complete(session) and pending_turn(session) is None:
+            raise InterviewCompletedError(
+                "면접이 이미 끝났습니다. 최종 결과는 POST /api/v1/ai/interview/result로 "
+                "조회하세요."
+            )
+
+        pending = pending_turn(session) or session.history[-1]
         await save_session(session)
-        return InterviewResponse(
-            applicant_id=applicant_id,
-            message=pending.question,
-            session_id=session.session_id,
-            notes=(
-                "이미 진행 중인 세션의 질문을 반환했습니다. "
-                "다음 질문은 /questions/follow-up을 사용하세요."
-            ),
-            turn_index=len(session.history),
+        # 같은 문장의 질문이 여러 번 있어도 위치가 틀리지 않도록 객체 동일성으로 찾는다.
+        position = next(
+            index
+            for index, turn in enumerate(session.history)
+            if turn is pending
         )
+        return question_response(session, pending.question, position + 1)
 
     try:
         messages = [
@@ -199,10 +189,4 @@ async def generate_first_question(payload: FirstQuestionRequest) -> InterviewRes
     turn = InterviewTurn(question=message, answer=None)
     session = await append_turn_to_session(session, turn)
 
-    return InterviewResponse(
-        applicant_id=applicant_id,
-        message=message,
-        session_id=session.session_id,
-        notes="첫 질문 생성 완료. 이후 follow-up 요청 때 이 session_id를 함께 보내세요.",
-        turn_index=len(session.history),
-    )
+    return question_response(session, message, asked_count(session))
