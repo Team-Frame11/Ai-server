@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from typing import Optional
+
+from models.session import InterviewSession, InterviewTurn
+from schemas.assessment import FinalFeedbackRequest
+from schemas.interview import InterviewResultRequest, InterviewResultResponse
+from schemas.interview_flow import (
+    TOTAL_INTERVIEW_QUESTIONS,
+    InterviewFlowResponse,
+)
+from services.assessment.assessment_store import (
+    AssessmentNotFoundError,
+    get_assessment,
+    resolve_session,
+)
+from services.assessment.final_feedback import run_final_feedback
+from services.interview.final_verdict import generate_total_verdict
+from services.interview.session import get_session, save_session
+from services.recommendation.breed_recommendation import recommend_breed_by_assessment
+
+
+# 4문항 면접이 끝난 뒤 질문 생성 API를 다시 불렀을 때의 신호.
+# 최종 결과는 /api/v1/ai/interview/result 한 곳에서만 내려준다.
+class InterviewCompletedError(ValueError):
+    pass
+
+
+# 질문 생성 API들이 공통으로 쓰는 검사 번들 조회.
+# assessment_id가 없으면 설문 결과가 없는 것이므로 404로 알린다.
+async def resolve_interview_session(
+    assessment_id: Optional[str] = None,
+) -> InterviewSession:
+    identifier = (assessment_id or "").strip() or None
+    session = await resolve_session(assessment_id=identifier)
+    if session is None:
+        raise AssessmentNotFoundError(
+            f"assessment_id에 해당하는 설문 결과가 없습니다: {identifier or '(없음)'}"
+        )
+    return session
+
+
+# 응답에 쓰는 검사 ID.
+def assessment_id_of(session: InterviewSession) -> str:
+    return session.assessment_id
+
+
+# 지금까지 생성된 질문 수
+def asked_count(session: InterviewSession) -> int:
+    return len(session.history)
+
+
+# 아직 답변을 기다리는 질문
+def pending_turn(session: InterviewSession) -> Optional[InterviewTurn]:
+    return next(
+        (turn for turn in reversed(session.history) if turn.answer is None),
+        None,
+    )
+
+
+# 면접이 끝났는지 (4문항을 모두 물었는지)
+def is_interview_complete(session: InterviewSession) -> bool:
+    return asked_count(session) >= TOTAL_INTERVIEW_QUESTIONS
+
+
+# 질문 응답 payload
+def question_response(
+    session: InterviewSession,
+    question: str,
+    question_number: int,
+) -> InterviewFlowResponse:
+    return InterviewFlowResponse(
+        assessment_id=assessment_id_of(session),
+        end=question_number >= TOTAL_INTERVIEW_QUESTIONS,
+        question=question,
+        question_number=question_number,
+        total_questions=TOTAL_INTERVIEW_QUESTIONS,
+        question_count=asked_count(session),
+    )
+
+
+# 4문항이 끝난 뒤 LLM이 모든 자료를 종합한 최종 피드백을 만든다.
+# 결과는 번들에 저장해 두고 재호출 시 같은 문장을 돌려준다.
+async def build_total_verdict(session: InterviewSession) -> str:
+    if session.final_report:
+        cached = session.final_report.get("total_verdict")
+        if cached:
+            return str(cached)
+
+    feedback = await run_final_feedback(
+        FinalFeedbackRequest(assessment_id=session.assessment_id)
+    )
+
+    # 최종 피드백이 번들의 검사/프로필/면접 기록을 갱신했으므로 다시 읽어 쓴다.
+    fresh = await get_session(session.assessment_id) or session
+    total_verdict = await generate_total_verdict(
+        feedback,
+        profile=fresh.assessment.profile,
+        preference=fresh.assessment.preference,
+        turns=fresh.history,
+    )
+
+    fresh.final_report = {
+        "total_verdict": total_verdict,
+        "passed": feedback.passed,
+    }
+    await save_session(fresh)
+    return total_verdict
+
+
+# 이미 만들어 둔 최종 결과(피드백 문장 + 품종 추천)가 있으면 그대로 돌려준다.
+# 검사/PREF는 한 번만 소비되므로 재호출 시에도 같은 결과를 줘야 한다.
+def _cached_result(session: InterviewSession) -> Optional[InterviewResultResponse]:
+    report = session.final_report or {}
+    total_verdict = str(report.get("total_verdict") or "").strip()
+    recommendation = report.get("recommendation")
+    if not total_verdict or not isinstance(recommendation, dict):
+        return None
+    return InterviewResultResponse(total_verdict=total_verdict, **recommendation)
+
+
+# 최종 피드백 문장 + 견종 추천을 한 번에 만든다.
+# 1) 설문/프로필/면접을 종합해 최종 피드백 문장을 쓴다.
+# 2) PREF 후보를 LLM이 고른 뒤, 일반 백엔드 품종 DB(breed.json) 목록에서
+#    가장 비슷한 견종명으로 맞춰 돌려준다.
+async def build_interview_result(
+    payload: InterviewResultRequest,
+) -> InterviewResultResponse:
+    assessment_id = (payload.assessment_id or "").strip()
+    session = await resolve_session(assessment_id=assessment_id)
+    if session is None:
+        raise AssessmentNotFoundError(
+            f"assessment_id에 해당하는 검사/면접 결과가 없습니다: {payload.assessment_id}"
+        )
+
+    cached = _cached_result(session)
+    if cached is not None:
+        return cached
+
+    record = await get_assessment(assessment_id)
+    if record is None or not record.preference:
+        raise AssessmentNotFoundError(
+            f"설문/면접 결과가 없거나 이미 소비되었습니다: {payload.assessment_id}"
+        )
+
+    total_verdict = await build_total_verdict(session)
+
+    recommendation = await recommend_breed_by_assessment(assessment_id=assessment_id)
+
+    fresh = await get_session(assessment_id) or session
+    fresh.final_report = {
+        **(fresh.final_report or {}),
+        "recommendation": recommendation.model_dump(),
+    }
+    await save_session(fresh)
+
+    return InterviewResultResponse(
+        total_verdict=total_verdict,
+        **recommendation.model_dump(),
+    )
