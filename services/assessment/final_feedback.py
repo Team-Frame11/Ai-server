@@ -20,11 +20,9 @@ from services.assessment.assessment_store import (
 )
 from services.assessment.personality_analysis import analyze_personality_ai
 from services.assessment.scoring_rules import comprehensive_verdict, to_json_data
-from services.interview.session import check_session_owner, normalize_applicant_id
-from services.session_errors import SessionOwnerMismatchError
 
 
-# 면접 기록을 세션(통합 session_id) 또는 previous_turns에서 가져옴
+# 면접 기록을 검사 번들 또는 previous_turns에서 가져옴
 def _load_interview_turns(
     session: Optional[InterviewSession],
     previous_turns: Optional[List[InterviewTurn]],
@@ -46,32 +44,13 @@ def _to_interview_input(turns: List[InterviewTurn]) -> List[Dict[str, Any]]:
 
 # 검사 결과 + 면접 + 프로필 -> AI 최종 피드백
 async def run_final_feedback(payload: FinalFeedbackRequest) -> FinalFeedbackResponse:
-    session = await resolve_session(
-        session_id=payload.session_id,
-        assessment_id=payload.assessment_id,
-        applicant_id=payload.applicant_id,
-    )
-
-    if session is not None:
-        check_session_owner(session, payload.applicant_id)
-
-    assessment_id = (
-        session.assessment.assessment_id
-        if session is not None and session.assessment.assessment_id
-        else payload.assessment_id
-    )
+    assessment_id = payload.assessment_id
+    session = await resolve_session(assessment_id=assessment_id)
     record = await get_assessment(assessment_id) if assessment_id else None
     if record is None or not has_questionnaire_tests(record):
         raise AssessmentNotFoundError(
-            f"session_id/assessment_id에 해당하는 3개 검사(NEO/ANGER/PCLR) 결과가 "
-            f"없거나 이미 소비되었습니다: {assessment_id or payload.session_id or payload.applicant_id}"
-        )
-
-    request_owner = normalize_applicant_id(payload.applicant_id)
-    record_owner = normalize_applicant_id(record.applicant_id)
-    if request_owner and record_owner and record_owner != request_owner:
-        raise SessionOwnerMismatchError(
-            f"검사 결과의 applicant_id={record_owner}와 요청 applicant_id={request_owner}가 다릅니다."
+            f"assessment_id에 해당하는 3개 검사(NEO/ANGER/PCLR) 결과가 "
+            f"없거나 이미 소비되었습니다: {assessment_id}"
         )
 
     turns = _load_interview_turns(session, payload.previous_turns)
@@ -104,6 +83,9 @@ async def run_final_feedback(payload: FinalFeedbackRequest) -> FinalFeedbackResp
     )
     data = to_json_data(final)
 
+    # 면접까지 끝난 뒤의 재통과 판정. 알고리즘 종합 등급이 부적격이면 통과하지 못한다.
+    passed = data["verdict"]["grade"] != "부적격"
+
     # AI 성격 분석 (PREF 제외, 3개 검사 + 면접 + 프로필)
     analysis = await analyze_personality_ai(
         neo=record.neo,
@@ -113,13 +95,7 @@ async def run_final_feedback(payload: FinalFeedbackRequest) -> FinalFeedbackResp
         profile=profile,
     )
 
-    # 최종 피드백 결과는 검사 결과를 가진 통합 세션에 저장한다.
-    # 새 흐름에서는 session_id == assessment_id이므로 같은 키를 사용한다.
-    canonical_session_id = record.assessment_id
-
     response = FinalFeedbackResponse(
-        applicant_id=record.applicant_id,
-        session_id=canonical_session_id,
         assessment_id=record.assessment_id,
         personalityAnalysis=PersonalityAnalysisAI(**analysis),
         verdict=VerdictItem(
@@ -128,6 +104,7 @@ async def run_final_feedback(payload: FinalFeedbackRequest) -> FinalFeedbackResp
             gradeComment=data["verdict"]["gradeComment"],
             flags=data["verdict"]["flags"],
         ),
+        passed=passed,
         sources_used={
             "tests": True,
             "interview_history": bool(turns),
@@ -135,18 +112,16 @@ async def run_final_feedback(payload: FinalFeedbackRequest) -> FinalFeedbackResp
         },
     )
 
-    # 품종 추천이 AI 성격 분석과 면접 원문을 다시 조회하지 않도록 세션에 남겨 둔다.
+    # 품종 추천이 AI 성격 분석과 면접 원문을 다시 조회하지 않도록 남겨 둔다.
     await save_personality_analysis(
         record.assessment_id,
         analysis,
         interview_input,
-        session_id=canonical_session_id,
         profile=profile.model_dump() if profile is not None else None,
-        applicant_id=payload.applicant_id,
     )
 
     # 최종 피드백이 성공했으니 쓴 3개 검사(+profile)를 소비
-    # 세션은 면접 기록/프로필/PREF를 위해 유지된다.
+    # 검사 번들은 면접 기록/프로필/PREF를 위해 유지된다.
     await clear_questionnaire_tests(record.assessment_id)
 
     return response
