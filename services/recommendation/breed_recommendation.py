@@ -7,10 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from models.assessment import AssessmentRecord
 from models.session import InterviewTurn
-from schemas.breed import (
-    BreedPreferenceRecommendationRequest,
-    BreedPreferenceRecommendationResponse,
-)
+from schemas.breed import BreedPreferenceRecommendationResponse
 from schemas.interview import ApplicantProfile
 from services.assessment.assessment_store import (
     AssessmentNotFoundError,
@@ -19,12 +16,11 @@ from services.assessment.assessment_store import (
     resolve_session,
 )
 from services.assessment.personality_analysis import TEST_META
-from services.interview.session import check_session_owner, normalize_applicant_id
-from services.session_errors import SessionOwnerMismatchError
 from services.llm.client import create_llm
 from services.llm.context import profile_object
 from services.llm.json_utils import extract_json, json_text
 from services.recommendation.answer_labels import preference_answers_object
+from services.recommendation.breed_catalog import map_to_backend_breed
 from services.recommendation.preference_matching import (
     PreferenceValidationError,
     score_breeds,
@@ -188,11 +184,8 @@ def _candidate_payload(candidates: List[Dict[str, Any]]) -> List[Dict[str, Any]]
 
 def _resolve_profile(
     record: AssessmentRecord,
-    override: Optional[ApplicantProfile],
     session=None,
 ) -> Optional[ApplicantProfile]:
-    if override is not None:
-        return override
     if session is not None and session.assessment.profile is not None:
         return ApplicantProfile(**session.assessment.profile)
     if record.profile is not None:
@@ -213,16 +206,11 @@ def _turn_payload(turns: List[InterviewTurn]) -> List[Dict[str, Any]]:
 
 async def _load_interview_turns(
     record: AssessmentRecord,
-    payload: BreedPreferenceRecommendationRequest,
     session=None,
 ) -> List[Dict[str, Any]]:
     # 통합 세션에 저장된 면접 기록을 최우선으로 쓴다.
     if session is not None and session.history:
         return _turn_payload(session.history)
-
-    # 세션이 없거나 아직 면접 기록이 비어 있으면 요청의 previous_turns를 쓴다.
-    if payload.previous_turns:
-        return _turn_payload(payload.previous_turns)
 
     # 최종 피드백이 먼저 호출됐다면 그때 저장해 둔 면접 원문을 쓴다.
     if record.interview_turns:
@@ -247,7 +235,6 @@ def _build_input(
 
     return {
         "assessmentId": record.assessment_id,
-        "applicantId": record.applicant_id,
         "applicantProfile": profile_object(profile)["profile"],
         "preferenceAnswers": preference_answers_object(record.preference)["preference"]["answers"],
         "personalityTestAnswers": test_context,
@@ -435,34 +422,18 @@ async def _recommend_with_llm(
 
 
 async def recommend_breed_by_assessment(
-    payload: BreedPreferenceRecommendationRequest,
+    assessment_id: str,
 ) -> BreedPreferenceRecommendationResponse:
-    # session_id를 우선 사용하고, 예전 assessment_id/applicant_id도 지원한다.
-    session = await resolve_session(
-        session_id=payload.session_id,
-        assessment_id=payload.assessment_id,
-        applicant_id=payload.applicant_id,
-    )
-    if session is not None:
-        check_session_owner(session, payload.applicant_id)
-
-    assessment_id = (
-        session.assessment.assessment_id
-        if session is not None and session.assessment.assessment_id
-        else payload.assessment_id
-    )
-    record = await get_assessment(assessment_id) if assessment_id else None
-    if record is None or not record.preference:
+    session = await resolve_session(assessment_id=assessment_id)
+    if session is None:
         raise AssessmentNotFoundError(
-            "session_id/assessment_id에 해당하는 PREF 검사 결과가 없거나 이미 소비되었습니다: "
-            f"{assessment_id or payload.session_id or payload.applicant_id}"
+            f"설문 결과가 없습니다: {assessment_id}"
         )
 
-    request_owner = normalize_applicant_id(payload.applicant_id)
-    record_owner = normalize_applicant_id(record.applicant_id)
-    if request_owner and record_owner and record_owner != request_owner:
-        raise SessionOwnerMismatchError(
-            f"검사 결과의 applicant_id={record_owner}와 요청 applicant_id={request_owner}가 다릅니다."
+    record = await get_assessment(assessment_id)
+    if record is None or not record.preference:
+        raise AssessmentNotFoundError(
+            f"PREF 검사 결과가 없거나 이미 소비되었습니다: {assessment_id}"
         )
 
     # 최종 피드백이 먼저 끝났다면 저장된 AI 성격 분석을 쓴다.
@@ -472,8 +443,8 @@ async def recommend_breed_by_assessment(
     )
     if not has_personality:
         raise AssessmentNotFoundError(
-            "session_id/assessment_id에 해당하는 NEO/ANGER/PCLR 검사 또는 AI 성격 분석 결과가 "
-            f"없거나 이미 소비되었습니다: {assessment_id or payload.session_id or payload.applicant_id}"
+            f"NEO/ANGER/PCLR 검사 또는 AI 성격 분석 결과가 없거나 이미 소비되었습니다: "
+            f"{assessment_id}"
         )
 
     candidates = score_breeds(record.preference, top_n=CANDIDATE_LIMIT)
@@ -483,8 +454,8 @@ async def recommend_breed_by_assessment(
             field="livingSpace",
         )
 
-    profile = _resolve_profile(record, payload.profile, session)
-    interview_turns = await _load_interview_turns(record, payload, session)
+    profile = _resolve_profile(record, session)
+    interview_turns = await _load_interview_turns(record, session)
 
     try:
         recommended = await _recommend_with_llm(
@@ -501,8 +472,16 @@ async def recommend_breed_by_assessment(
         )
         recommended = _fallback_response(candidates)
 
+    # breed_traits.json의 한국어명은 일반 백엔드 품종 DB 이름과 다를 수 있으므로
+    # 백엔드에서 받아 둔 품종 목록(breed.json)에서 가장 비슷한 이름으로 맞춰 반환한다.
+    backend_name = await map_to_backend_breed(recommended.recommendation)
+    if backend_name and backend_name != recommended.recommendation:
+        recommended = recommended.model_copy(
+            update={"recommendation": backend_name}
+        )
+
     # 품종 추천은 한 번만 쓸 수 있도록 PREF를 소비한다.
     # NEO/ANGER/PCLR은 최종 피드백에서도 써야 하므로 건드리지 않는다.
-    await clear_preference(record.assessment_id)
+    await clear_preference(assessment_id)
 
     return recommended
