@@ -1,8 +1,7 @@
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
-from services.assessment.scoring_rules import neo_json, anger_json, pclr_json
 from models.session import InterviewTurn
 from schemas.frontend import FrontendRequestModel
 
@@ -35,191 +34,114 @@ class ApplicantProfile(FrontendRequestModel):
 
 # 성격검사 결과(json) 받기 위함
 class PersonalityTestResult(FrontendRequestModel):
-    raw: Optional[Dict[str, Any]] = None
+    raw: Optional[Dict[str, object]] = None
     neo: Optional[List[int]] = None
     # 구 disc 자리: 선호/환경 검사 결과 (견종 매칭 등)
-    preference: Optional[Dict[str, Any]] = None
+    preference: Optional[Dict[str, object]] = None
     anger: Optional[List[int]] = None
     pclr: Optional[List[int]] = None
     summary: Optional[str] = None
 
-# 첫 질문 생성 요청: applicant_id + 3가지 검사 답안(객체) + 프로필
-# (첫 질문이므로 이전 질문/답변, current_answer는 받지 않는다)
+# 첫 질문 생성 요청: assessment_id 하나로 Redis의 설문 답안 + 프로필을 조회한다.
+# (첫 질문이므로 이전 질문/답변은 받지 않는다)
 class FirstQuestionRequest(FrontendRequestModel):
-    # session_id만으로도 동작한다. 없으면 applicant_id의 진행 중 세션을
-    # 재사용하거나 새로 발급하고, 응답의 applicant_id는 세션 소유자에서 채운다.
-    applicant_id: Optional[str] = None
-    # 최초 세션 발급 API에서 받은 session_id.
-    # 없으면 applicant_id의 진행 중 세션을 재사용하거나 새로 발급한다.
-    session_id: Optional[str] = None
-    # 문항 key별 답안 객체 (예: {"responsibility": 4, ...})
-    answers: Dict[str, Any] = Field(default_factory=dict)
+    # 설문 제출 때 발급된 검사 ID. 이 값으로 설문 답안/프로필을 꺼내
+    # 첫 질문을 만든다.
+    assessment_id: str = Field(
+        ...,
+        description="설문 제출로 발급된 assessment_id",
+    )
+    # (선택) 요청에 직접 담아 보내는 문항 key별 답안 객체.
+    # 없으면 Redis에 저장된 설문 답안을 사용한다.
+    answers: Dict[str, object] = Field(default_factory=dict)
     profile: Optional[ApplicantProfile] = None
 
     model_config = {"json_schema_extra": {"example": {
-        "applicant_id": "user-1",
-        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "answers": {
-            "neo": {"responsibility": 4, "planning": 3, "emotionalStability": 5, "empathy": 4, "adaptability": 3},
-            "anger": {"emotionControl": 3, "selfControl": 4, "impulseControl": 3, "stressManagement": 3, "frustrationTolerance": 4},
-            "pclr": {"empathy": 2, "responsibility": 2, "selfControl": 1, "commitment": 2, "respectForLife": 2},
-        },
-        "profile": {
-            "id": 1,
-            "living_space": "아파트",
-            "address": "서울시 강남구",
-            "workplace": "A회사",
-            "absence": 6,
-            "has_housemate": False,
-            "has_pet": False,
-            "pet_count": None,
-            "has_allergy": False,
-            "has_child": False,
-            "has_experience": True,
-        },
+        "assessment_id": "320b75fa-d43c-49ba-aa40-a12e63be80f8",
     }}}
 
-# 후속 질문 생성 요청: Redis 세션(session_id)에 저장된 질문/답변 이력 기반
+# 후속 질문 생성 요청: assessment_id의 검사 번들에 저장된
+# 설문 답안 + 프로필 + 이전 질문/답변 이력을 근거로 다음 질문을 만든다.
 class FollowUpRequest(FrontendRequestModel):
-    # session_id만으로도 동작한다. 없으면 applicant_id의 진행 중 세션을 사용한다.
-    applicant_id: Optional[str] = None
-    # 통합 세션 키. 없으면 applicant_id의 진행 중 세션을 사용한다.
-    session_id: Optional[str] = None
-    # 직전 질문에 대한 지원자의 답변
-    current_answer: str
+    # 설문 제출 때 발급된 검사 ID
+    assessment_id: str = Field(
+        ...,
+        description="설문 제출로 발급된 assessment_id",
+    )
+    # 직전 질문에 대한 지원자의 답변 (프론트 계약: {"answer": "~~~~~"})
+    answer: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices("answer", "current_answer", "currentAnswer"),
+        description="직전 질문에 대한 지원자의 답변",
+    )
     # Redis 세션 만료 시 대체용 이전 질문/답변 목록
     previous_turns: Optional[List[InterviewTurn]] = None
 
     model_config = {"json_schema_extra": {"example": {
-        "applicant_id": "user-1",
-        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "current_answer": "아침 저녁으로 하루 두 번 산책시킬 계획입니다.",
-    }}}
-
-# 기존 공용 요청
-class InterviewRequest(FrontendRequestModel):
-    applicant_id: str
-    session_id: Optional[str] = None
-
-    profile: Optional[ApplicantProfile] = None
-    personality: Optional[PersonalityTestResult] = None
-    current_answer: Optional[str] = None
-
-    previous_turns: Optional[List[InterviewTurn]] = None
-
-    model_config = {"json_schema_extra": {"example": {
-        "applicant_id": "user-1",
-        "profile": {
-            "id": 1,
-            "living_space": "아파트",
-            "address": "서울시 강남구",
-            "workplace": "A회사",
-            "absence": 6,
-            "has_housemate": False,
-            "has_pet": False,
-            "pet_count": None,
-            "has_allergy": False,
-            "has_child": False,
-            "has_experience": True,
-        },
-        "personalityAnalysis": {
-            "NEO": {
-                # "responsibility": ,
-                # "planning": ,
-                # "emotionalStability": ,
-                # "empathy": ,
-                # "adaptability": ,
-                # "brief_analyze":
-                "ex_neo": neo_json
-            },
-            "ANGER": {
-                # "emotionControl":,
-                # "selfControl":,
-                # "impulseControl":,
-                # "stressManagement":,
-                # "frustrationTolerance":,
-                # "brief_analyze":
-                "ex_anger": anger_json
-            },
-            "PCLR": {
-                # "empathy":,
-                # "responsibility":,
-                # "selfControl":,
-                # "commitment":,
-                # "respectForLife":,
-                # "brief_analyze":
-                "ex_pclr": pclr_json
-            },
-        },
-        "current_answer": None,
-    }}}
-
-# 질문 생성 API가 돌려주는 응답 데이터
-class InterviewResponse(BaseModel):
-    applicant_id: str
-    message: str
-    session_id: str
-    personality_verdict_summary: Optional[str] = None
-    notes: Optional[str] = None
-    previous_turn_summary: Optional[str] = None
-    turn_index: Optional[int] = None
-
-# 면접 종료 API로 보내는 요청 데이터
-class InterviewFinalRequest(FrontendRequestModel):
-    # session_id만으로도 동작한다. applicant_id는 소유자 검증용으로 함께 보낼 수 있다.
-    applicant_id: Optional[str] = None
-    # 최종 피드백을 만들 면접 세션
-    session_id: Optional[str] = None
-    finalize_reason: Optional[str] = None
-    # 프론트가 종료 시점에 추가로 남기고 싶은 메모가 있으면 여기에 담을 수 있음
-    extra_note: Optional[str] = None
-    # 종합 판단에 쓸 자료들
-    profile: Optional[ApplicantProfile] = None
-    personality: Optional[PersonalityTestResult] = None
-
-    model_config = {"json_schema_extra": {"example": {
-        "applicant_id": "user-1",
-        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "extra_note": "추가로 확인하고 싶은 사항은 없음",
-        "profile": {
-            "id": 1,
-            "living_space": "아파트",
-            "address": "서울시 강남구",
-            "workplace": "A회사",
-            "absence": 6,
-            "has_housemate": False,
-            "has_pet": False,
-            "pet_count": None,
-            "has_allergy": False,
-            "has_child": False,
-            "has_experience": True,
-        },
+        "assessment_id": "320b75fa-d43c-49ba-aa40-a12e63be80f8",
+        "answer": "아침 저녁으로 하루 두 번 산책시킬 계획입니다.",
     }}}
 
 
-class InterviewFinalResponse(BaseModel):
-    applicant_id: str
-    session_id: str
-    summary: str
-    question_count: int
-    recommendation: str
-    notes: Optional[str] = None
-    # 최종 피드백 후 세션은 삭제됌
-    session_cleared: bool = True
-    # 어떤 자료가 종합 판단에 실제로 들어갔는지
-    sources_used: Dict[str, bool] = Field(default_factory=lambda: {
-        "profile": False,
-        "personality": False,
-        "interview_history": False,
-    })
+# 최종 결과 요청: assessment_id 하나로
+# 최종 피드백 + 품종 추천을 한 번에 받는다.
+class InterviewResultRequest(FrontendRequestModel):
+    # 설문 제출 때 발급된 검사 ID. 설문/면접/최종 결과가 모두 이 키에 묶여 있다.
+    assessment_id: str = Field(
+        ...,
+        description="설문 제출로 발급된 assessment_id",
+    )
 
     model_config = {"json_schema_extra": {"example": {
-        "applicant_id": "user-1",
-        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "summary": "주거 형태, 하루 부재 시간, 동거인/알레르기 여부, 반려동물 경험 등을 확인했다.",
-        "question_count": 5,
-        "recommendation": "남은 생활/시간 관련 항목을 정리한 뒤, 입양 상담 지속 여부를 판단할 수 있다.",
-        "notes": "최종 피드백 생성 완료. 이후 세션이 삭제됩니다.",
-        "session_cleared": True,
-        "sources_used": {"profile": True, "personality": True, "interview_history": True},
+        "assessment_id": "320b75fa-d43c-49ba-aa40-a12e63be80f8",
+    }}}
+
+
+# 최종 결과 응답: LLM 최종 피드백 문장 + 일반 백엔드 품종 DB(breed.json) 기준 견종 추천.
+class InterviewResultResponse(BaseModel):
+    total_verdict: str = Field(
+        ...,
+        description="설문·프로필·AI 면접을 종합한 최종 피드백 문장",
+        examples=[
+            "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
+            "책임감이 높아 입양 적합으로 판단됩니다."
+        ],
+    )
+    recommendation: str = Field(
+        ...,
+        description=(
+            "추천 견종명. breed_traits.json에서 고른 뒤 일반 백엔드 품종 "
+            "DB(breed.json) 목록과 LLM으로 매칭해 맞춘 값이다."
+        ),
+        examples=["토이푸들"],
+    )
+    gender: Literal["male", "female", "neutering"] = Field(
+        ...,
+        description="추천 성별: male(수컷), female(암컷), neutering(중성화)",
+        examples=["neutering"],
+    )
+    min_age: int = Field(
+        ..., ge=0, le=25, description="추천 최소 나이(연)", examples=[1]
+    )
+    max_age: int = Field(
+        ..., ge=0, le=25, description="추천 최대 나이(연)", examples=[6]
+    )
+    min_weight: float = Field(
+        ..., gt=0, le=100, description="추천 최소 몸무게(kg)", examples=[2.0]
+    )
+    max_weight: float = Field(
+        ..., gt=0, le=100, description="추천 최대 몸무게(kg)", examples=[4.0]
+    )
+
+    model_config = {"json_schema_extra": {"example": {
+        "total_verdict": (
+            "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
+            "책임감이 높아 입양 적합으로 판단됩니다."
+        ),
+        "recommendation": "토이푸들",
+        "gender": "neutering",
+        "min_age": 1,
+        "max_age": 6,
+        "min_weight": 2.0,
+        "max_weight": 4.0,
     }}}
