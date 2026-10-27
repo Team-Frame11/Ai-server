@@ -13,13 +13,9 @@ class InterviewTurn(BaseModel):
     answer: Optional[str] = None
 
 
-# session_id 하나에 함께 저장되는 검사지 결과.
-# NEO/ANGER/PCLR/PREF, 프로필, AI 최종 피드백, 면접 기록을 한 세션에서 관리한다.
+# assessment_id 하나에 함께 저장되는 검사지 결과.
+# NEO/ANGER/PCLR/PREF, 프로필, AI 최종 피드백, 면접 기록을 한 assessment에서 관리한다.
 class SessionAssessment(BaseModel):
-    # 검사 제출(/api/v1/assessment) 시 발급되는 ID.
-    # 새 흐름에서는 session_id와 같은 값을 써서 하나의 Redis 키로 관리한다.
-    assessment_id: Optional[str] = None
-
     # 문항 순서대로 정렬 + 역문항 반영된 원점수
     neo: List[int] = Field(default_factory=list)
     anger: List[int] = Field(default_factory=list)
@@ -42,17 +38,18 @@ class SessionAssessment(BaseModel):
     test_responses: Dict[str, List[int]] = Field(default_factory=dict)
 
     # 한 번 소비된 검사/PREF를 표시한다.
-    # Redis 세션 자체는 면접 기록 때문에 유지하고, get_assessment가
+    # 레코드 자체는 면접 기록 때문에 유지하고, get_assessment가
     # 소비 완료된 검사 결과를 없는 것처럼 보이게 한다.
     tests_consumed: bool = False
     preference_consumed: bool = False
 
 
-# Redis에 TTL과 함께 임시 저장되는 통합 세션 엔티티.
-# - session_id: 검사지 + AI 면접 전체를 식별하는 키
-# - applicant_id: 사용자 식별자. applicant_id -> 현재 session_id 인덱스로도 조회 가능
+# Redis에 TTL과 함께 임시 저장되는 검사 번들.
+# assessment_id: 설문 + AI 면접 + 최종 결과 전체를 식별하는 유일한 키
 class InterviewSession(BaseModel):
-    session_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    applicant_id: Optional[str] = None
+    assessment_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     assessment: SessionAssessment = Field(default_factory=SessionAssessment)
     history: List[InterviewTurn] = Field(default_factory=list)
+    # 4문항 면접이 끝난 뒤 만들어진 종합 피드백 + 품종 추천 결과.
+    # 검사/PREF는 한 번 소비되므로, 재호출 시 같은 결과를 돌려주기 위해 보관한다.
+    final_report: Optional[Dict[str, Any]] = None
