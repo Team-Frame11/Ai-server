@@ -9,6 +9,9 @@ pydantic==2.13.5
 # 면접 세션 저장 (Redis)
 redis==8.1.0
 
+# 백엔드 품종 DB/이미지 URL 조회
+httpx==0.28.1
+
 # LLM (LM Studio 등 OpenAI 호환 로컬 서버)
 langchain==1.3.18
 langchain-core==1.6.1
