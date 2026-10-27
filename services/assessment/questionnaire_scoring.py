@@ -1,5 +1,4 @@
 from models.assessment import AssessmentRecord
-from models.session import InterviewSession
 from schemas.questionnaire import (
     AdoptionScoreSummary,
     QuestionnaireComputedRequest,
@@ -19,20 +18,11 @@ from services.assessment.scoring_rules import (
     simple_adoption_summary,
     to_json_data,
 )
-from services.interview.session import (
-    check_session_owner,
-    create_session,
-    get_session,
-    normalize_applicant_id,
-)
 from services.recommendation.preference_matching import preference_fit_score
 
 async def compute_questionnaire_result(
     payload: QuestionnaireComputedRequest,
 ) -> QuestionnaireComputedResponse:
-    # flat 프론트 형식에는 applicant_id가 없을 수 있다 (저장 키는 문자열이어야 함)
-    applicant_id = payload.applicant_id or "unknown"
-
     # 채점
     neo_list = _to_ordered_list(payload.neo, "NEO")
     anger_list = _to_ordered_list(payload.anger, "ANGER")
@@ -52,15 +42,9 @@ async def compute_questionnaire_result(
         "pref": preference_fit_score(preference_answers),
     }
 
-    # 검사지와 AI 면접을 하나의 session_id로 묶는다.
-    # session_id가 이미 있으면 그 세션에 검사 결과를 합쳐 저장하고,
-    # 없으면 applicant_id의 진행 중 세션을 재사용하거나 새 세션을 발급한다.
-    session = await _resolve_assessment_session(payload.session_id, applicant_id)
-
+    # 제출할 때마다 새 assessment_id를 발급하고, 설문/면접/최종 결과를
+    # 이 키 하나에 모아 저장한다.
     record = AssessmentRecord(
-        assessment_id=session.session_id,
-        session_id=session.session_id,
-        applicant_id=applicant_id,
         neo=neo_list,
         anger=anger_list,
         pclr=pclr_list,
@@ -76,8 +60,6 @@ async def compute_questionnaire_result(
     await save_assessment(record)
 
     return QuestionnaireComputedResponse(
-        applicant_id=applicant_id,
-        session_id=session.session_id,
         assessment_id=record.assessment_id,
         personalityAnalysis=data["personalityAnalysis"],
         verdict=data["verdict"],
@@ -90,33 +72,6 @@ async def compute_questionnaire_result(
             "PCLR": pclr_list,
         },
     )
-
-
-# 검사 제출 시 사용할 통합 세션을 찾거나 만든다.
-async def _resolve_assessment_session(
-    session_id: str | None,
-    applicant_id: str,
-) -> InterviewSession:
-    owner = normalize_applicant_id(applicant_id)
-
-    if session_id:
-        session = await get_session(session_id)
-        if session is not None:
-            check_session_owner(session, owner)
-            if owner and not normalize_applicant_id(session.applicant_id):
-                session.applicant_id = owner
-            return session
-        # 최초 발급된 session_id가 Redis에 아직 없거나 만료된 경우:
-        # 요청받은 ID를 그대로 세션 키로 사용해 복구한다.
-        return InterviewSession(session_id=session_id, applicant_id=owner)
-
-    if owner:
-        # 동시에 같은 지원자가 검사를 제출해도 SET NX로 한 세션만 활성화한다.
-        session, _ = await create_session(owner)
-        check_session_owner(session, owner)
-        return session
-
-    return InterviewSession()
 
 
 # PREF 답변 검증
