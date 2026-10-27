@@ -20,10 +20,6 @@ class PreferenceAnswers(FrontendRequestModel):
 # 프론트엔드 계약은 flat 형식: {"neo": {...}, "pref": {...}, "anger": {...}, "pclr": {...}}
 # 기존 {"answers": {...}} 형식과 "preference" 키도 계속 받아들인다.
 class QuestionnaireComputedRequest(FrontendRequestModel):
-    # 프론트 flat 형식에는 없을 수 있음 (없으면 Redis 저장 시 "unknown")
-    applicant_id: str | None = None
-    # 먼저 발급받은 통합 세션 ID. 있으면 이 세션에 검사 결과를 합쳐 저장한다.
-    session_id: Optional[str] = None
     # 4개 검사지 답안을 한 번에 받아 채점 (검사 순서: NEO → PREF → ANGER → PCLR)
     neo: Dict[str, int] = Field(default_factory=dict)
     # PREF 선택 3문항(affectionStyle/livingSpace/preferredSize)은 1번부터의 옵션 번호도 허용
@@ -78,29 +74,27 @@ class AdoptionScoreSummary(BaseModel):
     total: bool
 
 
-# 간단 채점 응답: 점수 요약 + 이후 서버 요청(품종 추천/최종 피드백)에 쓸 ID
+# 간단 채점 응답: 점수 요약 + 이어서 면접/최종 결과에 쓸 assessment_id를 반환한다.
+# assessment_id는 서버가 발급한 유일한 식별자다.
 class AdoptionScoreResponse(AdoptionScoreSummary):
-    # 이제 검사지와 AI 면접이 같은 session_id를 사용한다.
-    session_id: str = Field(..., description="이후 검사지/면접/추천 요청에 사용할 통합 세션 ID")
-    assessment_id: str = Field(..., description="이후 요청에 사용할 검사 결과 키 (session_id와 동일)")
-
+    assessment_id: str = Field(
+        ...,
+        description="설문/면접/최종 결과를 묶는 검사 ID",
+        examples=["320b75fa-d43c-49ba-aa40-a12e63be80f8"],
+    )
     model_config = {"json_schema_extra": {"example": {
-        "session_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
-        "assessment_id": "3f9c2a1e-5b7d-4c8e-9a2f-1d3e5f7a9b1c",
         "neo": 76,
         "anger": 85,
         "pclr": 90,
         "pref": 93,
         "total": True,
+        "assessment_id": "320b75fa-d43c-49ba-aa40-a12e63be80f8",
     }}}
 
 
 # 검사 제출 응답: 채점 결과 + AI 최종 피드백/추천에 다시 쓸 ID를 돌려줌
 class QuestionnaireComputedResponse(BaseModel):
-    applicant_id: str
-    # 통합 세션 키. AI 면접/최종 피드백/품종 추천에 그대로 넘김
-    session_id: str
-    # 저장된 검사 결과 키. 새 흐름에서는 session_id와 같은 값이다.
+    # 저장된 검사 결과 키. AI 면접/최종 결과가 모두 이 키에 묶여 있다.
     assessment_id: str
     # 알고리즘이 계산한 검사별 점수/해석 (neoPi / angerControl / responsibilityEmpathy)
     personalityAnalysis: Dict[str, Dict[str, object]]
