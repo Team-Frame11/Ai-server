@@ -1,6 +1,7 @@
+import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Dict
 
 from fastapi import FastAPI, Request
@@ -8,11 +9,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.breed_analysis import router as breed_router
-from api.breed_recommendation import router as breed_recommendation_router
 from api.interview import router as interview_router
-from api.personality_assessment import router as assessment_router, scoring_router
+from api.personality_assessment import scoring_router
 from repositories.redis_client import check_redis_connection
 from services.assessment.questionnaire import QuestionnaireValidationError
+from services.recommendation.breed_catalog import (
+    BREED_SYNC_ENABLED,
+    BREED_SYNC_HOUR,
+    breed_sync_configured,
+    breed_sync_loop,
+    sync_breed_catalog_if_stale,
+)
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -22,10 +29,41 @@ logger = logging.getLogger("uvicorn.error")
 async def lifespan(app: FastAPI):
     ok = await check_redis_connection()
     if ok:
-        logger.info("Redis 연결 성공 - 면접 세션 저장 준비 완료")
+        logger.info("Redis 연결 성공 - 설문/면접 세션 저장 준비 완료")
     else:
         logger.warning("Redis 연결 실패 - localhost:6379에서 Redis가 실행 중인지 확인하세요")
-    yield
+
+    # 일반 백엔드 품종 DB(breed.json)를 시작 시 한 번 확인하고,
+    # 이후 매일 오전 5시에 백엔드 GET 엔드포인트로 갱신한다.
+    # BACKEND_BREED_API_URL이 아직 없으면 동기화하지 않고 건너뛴다.
+    breed_sync_task = None
+    if BREED_SYNC_ENABLED and breed_sync_configured():
+        try:
+            refreshed = await sync_breed_catalog_if_stale()
+        except Exception as e:
+            logger.warning(
+                "품종 DB 동기화 실패(백엔드 품종 DB 서버가 응답하는지 확인하세요): %s: %s",
+                type(e).__name__,
+                e,
+            )
+            refreshed = None
+        if refreshed is not None:
+            logger.info("품종 DB 동기화 완료 - %d종", refreshed)
+
+        breed_sync_task = asyncio.create_task(breed_sync_loop(), name="breed-catalog-sync")
+        logger.info("품종 DB 동기화 스케줄 등록 - 매일 오전 %d시 breed.json 갱신", BREED_SYNC_HOUR)
+    else:
+        logger.info(
+            "품종 DB 동기화 비활성화 - BACKEND_BREED_API_URL을 설정하면 시작됩니다"
+        )
+
+    try:
+        yield
+    finally:
+        if breed_sync_task is not None:
+            breed_sync_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await breed_sync_task
 
 
 app = FastAPI(lifespan=lifespan)
@@ -60,25 +98,16 @@ def questionnaire_validation_exception(
         body["validation_detail"] = exc.detail  # 구체적인 문제 내용
     return JSONResponse(status_code=400, content=body)
 
-# 면접 질문 흐름
-# POST /api/v1/ai/interview/questions/first
-# POST /api/v1/ai/interview/questions/follow-up
-# GET  /api/v1/ai/interview/session/{session_id}
-# POST /api/v1/ai/interview/finalize
+# AI 면접 흐름 (총 4문항) + 최종 결과
+# POST /api/v1/ai/interview/questions/first      assessment_id -> 첫 질문
+# POST /api/v1/ai/interview/questions/follow-up  assessment_id + answer -> 다음 질문
+# POST /api/v1/ai/interview/result               최종 피드백 + 견종 추천 한 번에
 app.include_router(interview_router, prefix="/api/v1/ai/interview")
 
 # 알고리즘 검사 채점 API (AI 미사용)
-# POST /api/v1/assessment (4개 검사 채점·저장 -> 점수 요약 + assessment_id)
+# POST /api/v1/assessment (4개 검사 채점 -> assessment_id로 설문+프로필 저장 -> 점수 요약)
 app.include_router(scoring_router, prefix="/api/v1/assessment")
-
-# AI 최종 피드백 API
-# POST /api/v1/ai/assessment/test-result (assessment_id -> NEO/ANGER/PCLR AI 최종 피드백)
-app.include_router(assessment_router, prefix="/api/v1/ai/assessment")
 
 # 견종 이미지 분석
 # POST /api/v1/ai/breed/analyze
 app.include_router(breed_router, prefix="/api/v1/ai/breed")
-
-# PREF 알고리즘 후보 + AI 성격 분석/NEO·ANGER·PCLR·프로필·AI 면접 기반 LLM 견종 추천
-# POST /api/v1/ai/breeds/recommend
-app.include_router(breed_recommendation_router, prefix="/api/v1/ai/breeds")
