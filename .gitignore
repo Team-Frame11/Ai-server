@@ -8,6 +8,10 @@ __pycache__/
 ai/breed_classifier/model/model.safetensors
 *.safetensors
 
+# 백엔드 품종 DB 동기화 결과 (하루 1회 자동 생성)
+services/recommendation/breed.json
+services/recommendation/breed.json.tmp
+
 # 테스트들
 tests/
 test_server/
