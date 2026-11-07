@@ -50,6 +50,6 @@ class InterviewSession(BaseModel):
     assessment_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     assessment: SessionAssessment = Field(default_factory=SessionAssessment)
     history: List[InterviewTurn] = Field(default_factory=list)
-    # 4문항 면접이 끝난 뒤 만들어진 종합 피드백 + 품종 추천 결과.
+    # 9문항 면접이 끝난 뒤 만들어진 종합 피드백 + 품종 추천 결과.
     # 검사/PREF는 한 번 소비되므로, 재호출 시 같은 결과를 돌려주기 위해 보관한다.
     final_report: Optional[Dict[str, Any]] = None
