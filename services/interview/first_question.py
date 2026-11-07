@@ -12,7 +12,10 @@ from schemas.interview import (
     ApplicantProfile,
     FirstQuestionRequest,
 )
-from schemas.interview_flow import InterviewFlowResponse
+from schemas.interview_flow import (
+    TOTAL_INTERVIEW_QUESTIONS,
+    InterviewFlowResponse,
+)
 from services.llm.context import (
     personality_from_answers,
     preference_object,
@@ -20,6 +23,7 @@ from services.llm.context import (
     scored_assessment_object,
 )
 from services.interview.flow import (
+    INTERVIEW_AREAS,
     InterviewCompletedError,
     asked_count,
     is_interview_complete,
@@ -42,7 +46,8 @@ SYSTEM_PROMPT = json_text({
     "role": "유기견 입양 상담 전문가",
     "task": (
         "Redis에 저장된 설문 답안(NEO/ANGER/PCLR/PREF)과 지원자 프로필을 읽고, "
-        "입양 적합성 판단에 도움이 될 첫 번째 질문 하나를 만든다."
+        "입양 적합성 판단에 도움이 될 첫 번째 질문 하나를 만든다. "
+        f"면접은 총 {TOTAL_INTERVIEW_QUESTIONS}개의 짧은 질문으로 진행한다."
     ),
     "rules": [
         "첫 질문이므로 지원자의 면접 답변은 존재하지 않는다. 어떤 답변도 근거로 쓰지 않는다.",
@@ -51,30 +56,26 @@ SYSTEM_PROMPT = json_text({
         "근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
         "항상 한국어로 답변한다.",
-        "질문은 딱 1개만 생성한다.",
-        "적절한 공감 한마디와 함께 질문을 제시한다(총 2마디 느낌).",
-        "첫 질문이므로 너무 한 번에 많은 것을 묻지 말고, 지원자 상황을 더 잘 "
-        "이해하기 위한 핵심 질문 1개로 시작한다.",
+        "질문은 딱 1개만 만들고, 공감이나 인사말 없이 질문 문장만 출력한다.",
+        "질문은 한 문장, 25~40자 내외로 짧게 만든다. 한 질문에서 한 가지만 묻는다.",
+        f"면접은 {TOTAL_INTERVIEW_QUESTIONS}개 질문으로 다음 영역을 고루 다룬다: "
+        f"{', '.join(INTERVIEW_AREAS)}.",
+        "첫 질문은 아직 확인되지 않은 핵심 영역 하나를 골라 짧게 묻는다.",
         "성격검사 결과와 알고리즘 채점 결과(scoredAssessment)는 질문 방향을 잡는 데만 "
         "활용하고, 점수를 그대로 인용하거나 판단 문구를 만들어내지는 않는다.",
     ],
     "outputFormat": {
         "type": "json",
         "description": "아래 키만 가진 JSON 객체만 출력한다. 다른 문장은 쓰지 않는다.",
-        "example": {"empathy": "공감 한마디", "question": "질문 문장"},
+        "example": {"question": "하루 중 돌봄에 쓸 수 있는 시간은 얼마나 되나요?"},
         "keys": {
-            "empathy": "지원자 상황에 대한 짧은 공감/인사 (1문장)",
-            "question": "지원자에게 던질 첫 질문 (1개)",
+            "question": "지원자에게 던질 첫 질문 (한 문장, 1개)",
         },
     },
 })
 
 # LLM을 쓸 수 없을 때 대신 던지는 기본 첫 질문
-FALLBACK_QUESTION = (
-    "입양을 결심하셨다니 정말 기쁜 일이에요.\n"
-    "먼저, 반려동물과 함께 지내게 되면 하루 일과가 어떻게 달라질지 "
-    "지금 생각하고 계신 부분이 있으실까요?"
-)
+FALLBACK_QUESTION = "하루 중 반려동물과 지낼 수 있는 시간은 얼마나 되나요?"
 
 
 # 첫 질문 생성 컨텍스트: 답변 없이 설문 답안 + 프로필 정보만 사용
@@ -113,14 +114,10 @@ def _input_object(
     return input_obj
 
 
-# 공감 + 질문 메세지를 한 문단으로 결합
+# 질문 메세지만 반환한다 (공감 문장은 붙이지 않는다).
 def _render_message(data: Dict[str, Any], raw_text: str) -> str:
-    empathy = str(data.get("empathy") or "").strip()
     question = str(data.get("question") or "").strip()
-    if question:
-        return f"{empathy}\n{question}" if empathy else question
-
-    return raw_text.strip()
+    return question or raw_text.strip()
 
 
 def _fallback_message(raw_text: str) -> str:
@@ -147,7 +144,7 @@ async def generate_first_question(
 
     # 같은 세션에서 first를 재호출해도 질문이 중복 생성되지 않게 한다.
     if session.history:
-        # 4문항이 모두 끝났으면 질문 대신 최종 결과를 안내한다.
+        # 9문항이 모두 끝났으면 질문 대신 최종 결과를 안내한다.
         if is_interview_complete(session) and pending_turn(session) is None:
             raise InterviewCompletedError(
                 "면접이 이미 끝났습니다. 최종 결과는 POST /api/v1/ai/interview/result로 "
