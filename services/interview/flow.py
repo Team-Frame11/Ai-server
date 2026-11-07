@@ -20,10 +20,26 @@ from services.interview.session import get_session, save_session
 from services.recommendation.breed_recommendation import recommend_breed_by_assessment
 
 
-# 4문항 면접이 끝난 뒤 질문 생성 API를 다시 불렀을 때의 신호.
+# 9문항 면접이 끝난 뒤 질문 생성 API를 다시 불렀을 때의 신호.
 # 최종 결과는 /api/v1/ai/interview/result 한 곳에서만 내려준다.
 class InterviewCompletedError(ValueError):
     pass
+
+
+# 9개 질문이 고루 다뤄야 하는 확인 영역.
+# 질문은 짧게 유지하고, 영역을 넓혀 다양한 상황을 확인한다.
+INTERVIEW_AREAS = [
+    "입양 동기와 각오",
+    "하루 일과와 돌봄 시간",
+    "주거 환경과 공간",
+    "가족·동거인 동의와 역할",
+    "기존 반려동물·아이와의 관계",
+    "알레르기·건강 상태",
+    "양육 경험과 실패 극복",
+    "비용·병원·산책 계획",
+    "문제 행동이나 갑작스러운 상황 대처",
+    "장기적인 책임과 입양 후 계획",
+]
 
 
 # 질문 생성 API들이 공통으로 쓰는 검사 번들 조회.
@@ -58,7 +74,7 @@ def pending_turn(session: InterviewSession) -> Optional[InterviewTurn]:
     )
 
 
-# 면접이 끝났는지 (4문항을 모두 물었는지)
+# 면접이 끝났는지 (9문항을 모두 물었는지)
 def is_interview_complete(session: InterviewSession) -> bool:
     return asked_count(session) >= TOTAL_INTERVIEW_QUESTIONS
 
@@ -79,7 +95,7 @@ def question_response(
     )
 
 
-# 4문항이 끝난 뒤 LLM이 모든 자료를 종합한 최종 피드백을 만든다.
+# 9문항이 끝난 뒤 LLM이 모든 자료를 종합한 최종 피드백을 만든다.
 # 결과는 번들에 저장해 두고 재호출 시 같은 문장을 돌려준다.
 async def build_total_verdict(session: InterviewSession) -> str:
     if session.final_report:
