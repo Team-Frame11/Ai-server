@@ -19,6 +19,9 @@ from services.recommendation.breed_catalog import (
     breed_sync_configured,
     breed_sync_loop,
     sync_breed_catalog_if_stale,
+    RESCUE_API_BASE_URL,
+    RESCUE_SYNC_HOUR,
+    rescue_breed_sync_loop,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -57,13 +60,23 @@ async def lifespan(app: FastAPI):
             "품종 DB 동기화 비활성화 - BACKEND_BREED_API_URL을 설정하면 시작됩니다"
         )
 
+    # 품종 목록 동기화 스케줄 등록 - 매일 아침 6시에 실행
+    # Redis에 목록이 비어 있으면 시작하자마자 한 번 받아온다.
+    rescue_sync_task = None
+    if RESCUE_API_BASE_URL:
+        rescue_sync_task = asyncio.create_task(rescue_breed_sync_loop(), name="rescue-breed-catalog-sync")
+        logger.info("품종 목록 동기화 스케줄 등록 - 매일 아침 %d시 Redis 품종 목록 갱신", RESCUE_SYNC_HOUR)
+    else:
+        logger.info("품종 목록 동기화 비활성화 - RESCUE_API_BASE_URL을 설정하면 시작됩니다")
+
     try:
         yield
     finally:
-        if breed_sync_task is not None:
-            breed_sync_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await breed_sync_task
+        for task in (breed_sync_task, rescue_sync_task):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
 
 
 app = FastAPI(lifespan=lifespan)
@@ -98,7 +111,7 @@ def questionnaire_validation_exception(
         body["validation_detail"] = exc.detail  # 구체적인 문제 내용
     return JSONResponse(status_code=400, content=body)
 
-# AI 면접 흐름 (총 4문항) + 최종 결과
+# AI 면접 흐름 (총 9문항) + 최종 결과
 # POST /api/v1/ai/interview/questions/first      assessment_id -> 첫 질문
 # POST /api/v1/ai/interview/questions/follow-up  assessment_id + answer -> 다음 질문
 # POST /api/v1/ai/interview/result               최종 피드백 + 견종 추천 한 번에
