@@ -8,6 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from models.session import InterviewTurn
 from schemas.assessment import FinalFeedbackResponse
 from schemas.interview import ApplicantProfile
+from schemas.interview_flow import TOTAL_INTERVIEW_QUESTIONS
 from services.interview.session import history_object
 from services.llm.client import create_llm
 from services.llm.context import preference_object, profile_object
@@ -21,7 +22,7 @@ SYSTEM_PROMPT = json_text({
     "role": "유기견 입양 심사위원장 · 반려동물 행동/복지 전문가 (10년 이상 경력)",
     "task": (
         "지원자의 설문 4개 채점 결과, 알고리즘 종합 판정, 회원 프로필, "
-        "AI 면접 4문항의 질문/답변을 모두 통틀어 최종 종합 피드백(total_verdict)을 작성한다."
+        f"AI 면접 {TOTAL_INTERVIEW_QUESTIONS}문항의 질문/답변을 모두 통틀어 최종 종합 피드백(total_verdict)을 작성한다."
     ),
     "inputSections": {
         "questionnaire": (
@@ -38,7 +39,7 @@ SYSTEM_PROMPT = json_text({
             "주거 공간, 주소, 직장, 하루 부재 시간, 동거인/아이/기존 반려동물, "
             "알레르기, 양육 경험."
         ),
-        "interview": "AI 면접 4문항의 질문과 지원자 답변 원문.",
+        "interview": f"AI 면접 {TOTAL_INTERVIEW_QUESTIONS}문항의 질문과 지원자 답변 원문.",
     },
     "evaluationProcedure": [
         "1. 검사 점수를 해석한다. 세 검사 모두 점수가 높을수록 양육에 안전한 방향이다. "
@@ -175,7 +176,7 @@ def _fallback_verdict(feedback: FinalFeedbackResponse) -> str:
     )
 
 
-# 5번째 사이클: LLM이 모든 자료를 종합한 최종 피드백을 작성한다.
+# 마지막 사이클: LLM이 모든 자료를 종합한 최종 피드백을 작성한다.
 async def generate_total_verdict(
     feedback: FinalFeedbackResponse,
     profile: Optional[Dict[str, Any]] = None,
