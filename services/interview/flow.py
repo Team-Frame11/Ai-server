@@ -15,7 +15,11 @@ from services.assessment.assessment_store import (
     resolve_session,
 )
 from services.assessment.final_feedback import run_final_feedback
-from services.interview.final_verdict import generate_total_verdict
+from services.interview.final_verdict import (
+    TotalVerdict,
+    decide_total,
+    generate_total_verdict,
+)
 from services.interview.session import get_session, save_session
 from services.recommendation.breed_recommendation import recommend_breed_by_assessment
 
@@ -96,12 +100,23 @@ def question_response(
 
 
 # 9문항이 끝난 뒤 LLM이 모든 자료를 종합한 최종 피드백을 만든다.
-# 결과는 번들에 저장해 두고 재호출 시 같은 문장을 돌려준다.
-async def build_total_verdict(session: InterviewSession) -> str:
+# 결과는 번들에 저장해 두고 재호출 시 같은 문장/합격 여부를 돌려준다.
+async def build_total_verdict(session: InterviewSession) -> TotalVerdict:
     if session.final_report:
         cached = session.final_report.get("total_verdict")
         if cached:
-            return str(cached)
+            cached_total = session.final_report.get("total")
+            return TotalVerdict(
+                total_verdict=str(cached),
+                total=(
+                    cached_total
+                    if isinstance(cached_total, bool)
+                    else decide_total(
+                        str(cached),
+                        bool(session.final_report.get("passed", True)),
+                    )
+                ),
+            )
 
     feedback = await run_final_feedback(
         FinalFeedbackRequest(assessment_id=session.assessment_id)
@@ -109,7 +124,7 @@ async def build_total_verdict(session: InterviewSession) -> str:
 
     # 최종 피드백이 번들의 검사/프로필/면접 기록을 갱신했으므로 다시 읽어 쓴다.
     fresh = await get_session(session.assessment_id) or session
-    total_verdict = await generate_total_verdict(
+    verdict = await generate_total_verdict(
         feedback,
         profile=fresh.assessment.profile,
         preference=fresh.assessment.preference,
@@ -117,11 +132,12 @@ async def build_total_verdict(session: InterviewSession) -> str:
     )
 
     fresh.final_report = {
-        "total_verdict": total_verdict,
+        "total_verdict": verdict.total_verdict,
+        "total": verdict.total,
         "passed": feedback.passed,
     }
     await save_session(fresh)
-    return total_verdict
+    return verdict
 
 
 # 이미 만들어 둔 최종 결과(피드백 문장 + 품종 추천)가 있으면 그대로 돌려준다.
@@ -132,7 +148,17 @@ def _cached_result(session: InterviewSession) -> Optional[InterviewResultRespons
     recommendation = report.get("recommendation")
     if not total_verdict or not isinstance(recommendation, dict):
         return None
-    return InterviewResultResponse(total_verdict=total_verdict, **recommendation)
+    report_total = report.get("total")
+    total = (
+        report_total
+        if isinstance(report_total, bool)
+        else decide_total(total_verdict, bool(report.get("passed", True)))
+    )
+    return InterviewResultResponse(
+        total_verdict=total_verdict,
+        total=total,
+        **recommendation,
+    )
 
 
 # 최종 피드백 문장 + 견종 추천을 한 번에 만든다.
@@ -159,7 +185,7 @@ async def build_interview_result(
             f"설문/면접 결과가 없거나 이미 소비되었습니다: {payload.assessment_id}"
         )
 
-    total_verdict = await build_total_verdict(session)
+    verdict = await build_total_verdict(session)
 
     recommendation = await recommend_breed_by_assessment(assessment_id=assessment_id)
 
@@ -171,6 +197,7 @@ async def build_interview_result(
     await save_session(fresh)
 
     return InterviewResultResponse(
-        total_verdict=total_verdict,
+        total_verdict=verdict.total_verdict,
+        total=verdict.total,
         **recommendation.model_dump(),
     )

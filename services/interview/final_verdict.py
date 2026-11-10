@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -87,6 +89,8 @@ SYSTEM_PROMPT = json_text({
         "PCL-R 위험 신호나 공격성 조절 위험이 있으면 조심스럽지만 분명하게 언급한다.",
         "최종 결정은 첫 문장에 '최종 판정: 적격', '최종 판정: 조건부 적격', "
         "'최종 판정: 보류', '최종 판정: 부적격' 중 하나의 형식으로 분명히 쓴다.",
+        "total은 최종 판정과 반드시 일치시킨다. 적격/조건부 적격이면 true, "
+        "보류/부적격이면 false(JSON boolean)로 쓴다.",
         "한국어로 6~10문장, 3~5개 문단으로 자연스럽게 쓴다.",
         "마크다운, 이모지, 번호 목록, 제목 기호를 쓰지 않는다.",
         "반드시 outputFormat의 JSON 객체만 출력하고 다른 문장은 쓰지 않는다.",
@@ -98,13 +102,56 @@ SYSTEM_PROMPT = json_text({
                 "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
                 "책임감이 높아 입양 적격으로 판단됩니다. 다만 초기 한 달은 산책 "
                 "시간을 조금 더 확보하는 것이 좋습니다."
-            )
+            ),
+            "total": True,
         },
         "keys": {
             "total_verdict": "지원자에게 전달할 최종 종합 피드백 전문 (6~10문장)",
+            "total": (
+                "AI 면접 합격 여부. 최종 판정이 적격/조건부 적격이면 true, "
+                "보류/부적격이면 false (JSON boolean)"
+            ),
         },
     },
 })
+
+
+# 최종 판정 결과: AI가 쓴 피드백 전문 + AI 면접 합격 여부
+@dataclass(frozen=True)
+class TotalVerdict:
+    total_verdict: str
+    # true = 합격(적격/조건부 적격), false = 보류/탈락(부적격)
+    total: bool
+
+
+_VERDICT_PATTERN = re.compile(r"최종\s*판정\s*[:：]\s*([^.\n]{0,40})")
+_FALSE_VERDICTS = ("부적격", "보류", "탈락")
+
+
+# LLM이 true/false를 문자열로 돌려준 경우까지 받아준다.
+def _coerce_total(value: Any) -> Optional[bool]:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "1", "yes", "y", "적격", "합격"}:
+            return True
+        if lowered in {"false", "0", "no", "n", "부적격", "보류", "탈락", "불합격"}:
+            return False
+    return None
+
+
+# 최종 피드백 문장의 판정 구절로 합격 여부를 판단한다.
+# LLM이 total을 빼먹었거나 JSON이 아닌 문장만 돌려준 경우의 보조 수단.
+def decide_total(verdict_text: str, passed: bool) -> bool:
+    match = _VERDICT_PATTERN.search(verdict_text)
+    segment = match.group(1) if match else verdict_text[:200]
+    if any(word in segment for word in _FALSE_VERDICTS):
+        return False
+    if "적격" in segment:
+        return True
+    # 판정 구절을 찾지 못하면 알고리즘 재판정 결과를 따른다.
+    return passed
 
 
 # LLM 입력용: 채점 결과 + AI 성격 분석 + 프로필 + PREF + 면접 원문
@@ -182,7 +229,7 @@ async def generate_total_verdict(
     profile: Optional[Dict[str, Any]] = None,
     preference: Optional[Dict[str, Any]] = None,
     turns: Optional[List[InterviewTurn]] = None,
-) -> str:
+) -> TotalVerdict:
     try:
         response = await LLM.ainvoke([
             SystemMessage(content=SYSTEM_PROMPT),
@@ -191,8 +238,11 @@ async def generate_total_verdict(
             )),
         ])
         raw_text = response.content or ""
+        data: Dict[str, Any] = {}
         try:
-            data = extract_json(raw_text)
+            parsed = extract_json(raw_text)
+            if isinstance(parsed, dict):
+                data = parsed
             text = str(data.get("total_verdict") or "").strip()
         except Exception:
             # JSON이 아니어도 LLM이 쓴 문장 자체를 사용한다.
@@ -200,11 +250,20 @@ async def generate_total_verdict(
 
         if not text:
             raise ValueError("LLM 최종 피드백이 비어 있다")
-        return text
+
+        # AI가 내놓은 total을 우선 쓰고, 없으면 판정 문장에서 읽는다.
+        total = _coerce_total(data.get("total"))
+        if total is None:
+            total = decide_total(text, feedback.passed)
+        return TotalVerdict(total_verdict=text, total=total)
     except Exception as e:
         logger.warning(
             "[final_verdict] LLM 최종 피드백 실패, 알고리즘 결과로 fallback: %s: %s",
             type(e).__name__,
             e,
         )
-        return _fallback_verdict(feedback)
+        text = _fallback_verdict(feedback)
+        return TotalVerdict(
+            total_verdict=text,
+            total=decide_total(text, feedback.passed),
+        )

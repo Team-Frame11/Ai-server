@@ -107,6 +107,14 @@ class InterviewResultResponse(BaseModel):
             "책임감이 높아 입양 적합으로 판단됩니다."
         ],
     )
+    total: bool = Field(
+        ...,
+        description=(
+            "AI 최종 판정 기준 면접 합격 여부. 적격/조건부 적격이면 true, "
+            "보류/부적격이면 false"
+        ),
+        examples=[True],
+    )
     recommendation: str = Field(
         ...,
         description=(
@@ -138,6 +146,7 @@ class InterviewResultResponse(BaseModel):
             "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
             "책임감이 높아 입양 적합으로 판단됩니다."
         ),
+        "total": True,
         "recommendation": "토이푸들",
         "gender": "neutering",
         "min_age": 1,
