@@ -97,7 +97,7 @@ class InterviewResultRequest(FrontendRequestModel):
     }}}
 
 
-# 최종 결과 응답: LLM 최종 피드백 문장 + 일반 백엔드 품종 DB(breed.json) 기준 견종 추천.
+# 최종 결과 응답: LLM 최종 피드백 문장 + 품종 DB(Redis) 기준 견종 추천.
 class InterviewResultResponse(BaseModel):
     total_verdict: str = Field(
         ...,
@@ -117,28 +117,13 @@ class InterviewResultResponse(BaseModel):
     )
     recommendation: str = Field(
         ...,
-        description=(
-            "추천 견종명. breed_traits.json에서 고른 뒤 일반 백엔드 품종 "
-            "DB(breed.json) 목록과 LLM으로 매칭해 맞춘 값이다."
-        ),
+        description="추천 견종명. 품종 DB(Redis) 목록 안에서 LLM이 고른 값이다.",
         examples=["토이푸들"],
     )
     gender: Literal["male", "female", "neutering"] = Field(
         ...,
         description="추천 성별: male(수컷), female(암컷), neutering(중성화)",
         examples=["neutering"],
-    )
-    min_age: int = Field(
-        ..., ge=0, le=25, description="추천 최소 나이(연)", examples=[1]
-    )
-    max_age: int = Field(
-        ..., ge=0, le=25, description="추천 최대 나이(연)", examples=[6]
-    )
-    min_weight: float = Field(
-        ..., gt=0, le=100, description="추천 최소 몸무게(kg)", examples=[2.0]
-    )
-    max_weight: float = Field(
-        ..., gt=0, le=100, description="추천 최대 몸무게(kg)", examples=[4.0]
     )
 
     model_config = {"json_schema_extra": {"example": {
@@ -149,8 +134,4 @@ class InterviewResultResponse(BaseModel):
         "total": True,
         "recommendation": "토이푸들",
         "gender": "neutering",
-        "min_age": 1,
-        "max_age": 6,
-        "min_weight": 2.0,
-        "max_weight": 4.0,
     }}}
