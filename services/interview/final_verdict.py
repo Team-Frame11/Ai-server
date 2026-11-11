@@ -14,7 +14,12 @@ from schemas.interview_flow import TOTAL_INTERVIEW_QUESTIONS
 from services.interview.session import history_object
 from services.llm.client import create_llm
 from services.llm.context import preference_object, profile_object
-from services.llm.json_utils import extract_json, json_text
+from services.llm.json_utils import (
+    extract_json,
+    json_text,
+    response_finish_reason,
+    response_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +66,7 @@ SYSTEM_PROMPT = json_text({
     "scoreInterpretation": {
         "80-100": "강점이 뚜렷하다. 면접에서도 일관되면 적극적으로 긍정 평가한다.",
         "60-79": "전반적으로 안정적이다. 면접 답변으로 보완 근거를 확인한다.",
-        "40-59": "보통 수준이다. 어떤 상황에서 흔들릴 수 있는지 구체적으로 짚는다.",
+        "40-59": "보통 수준이다. 기본적인 돌봄 의지가 확인되면 '적격'으로 판정하고, 부족한 부분만 보완 과제로 제안한다.",
         "0-39": "위험 신호다. 양육 부담 상황에서의 대처와 보완 계획을 반드시 확인한다.",
     },
     "goodSignals": [
@@ -87,6 +92,11 @@ SYSTEM_PROMPT = json_text({
         "칭찬만 늘어놓지 말고 보완점과 다음 단계를 구체적으로 제시한다.",
         "면접 답변을 가장 중요한 실제 근거로 삼되, 설문/프로필과 교차 검증한다.",
         "PCL-R 위험 신호나 공격성 조절 위험이 있으면 조심스럽지만 분명하게 언급한다.",
+        "완벽한 계획을 요구하지 않는다. 설문 평균이 50점 이상(보통 수준)이고 "
+        "명백한 위험 신호가 없으면 '적격'으로 판정한다.",
+        "기본적인 돌봄 의지와 현실적인 계획만 확인되면 '적격'으로 판정하고, "
+        "부족한 부분은 보완 과제로 제안한다.",
+        "답변 누락이나 경험 부족만으로 보류/부적격을 주지 않는다. 부족한 점은 보완 과제로 안내한다.",
         "최종 결정은 첫 문장에 '최종 판정: 적격', '최종 판정: 조건부 적격', "
         "'최종 판정: 보류', '최종 판정: 부적격' 중 하나의 형식으로 분명히 쓴다.",
         "total은 최종 판정과 반드시 일치시킨다. 적격/조건부 적격이면 true, "
@@ -237,7 +247,20 @@ async def generate_total_verdict(
                 _input_object(feedback, profile, preference, turns)
             )),
         ])
-        raw_text = response.content or ""
+        raw_text = response_text(response)
+        if not raw_text.strip():
+            # 추론 모델이 토큰 예산을 사고에 다 쓰면 본문이 빈 채로 온다. 한 번 더 시도한다.
+            logger.warning(
+                "[final_verdict] LLM 응답이 비어 있어 1회 재시도 (finish_reason=%s)",
+                response_finish_reason(response),
+            )
+            response = await LLM.ainvoke([
+                SystemMessage(content=SYSTEM_PROMPT),
+                HumanMessage(content=json_text(
+                    _input_object(feedback, profile, preference, turns)
+                )),
+            ])
+            raw_text = response_text(response)
         data: Dict[str, Any] = {}
         try:
             parsed = extract_json(raw_text)
