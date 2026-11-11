@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from services.llm.client import create_llm
-from services.llm.json_utils import extract_json, json_text
+from services.llm.json_utils import (
+    extract_json,
+    json_text,
+    response_finish_reason,
+    response_text,
+)
 from services.llm.context import profile_object
+
+logger = logging.getLogger(__name__)
 
 LLM = create_llm(1500)
 
@@ -281,7 +289,16 @@ async def analyze_personality_ai(
             HumanMessage(content=json_text(input_obj)),
         ]
         response = await LLM.ainvoke(messages)
-        data = extract_json(response.content)
+        content = response_text(response)
+        if not content.strip():
+            # 추론 모델이 토큰 예산을 사고에 다 쓰면 본문이 빈 채로 온다. 한 번 더 시도한다.
+            logger.warning(
+                "[personality_analysis] LLM 응답이 비어 있어 1회 재시도 (finish_reason=%s)",
+                response_finish_reason(response),
+            )
+            response = await LLM.ainvoke(messages)
+            content = response_text(response)
+        data = extract_json(content)
         traits = _merge_llm_result(data, flat_items)
         summary = str(data.get("overallSummary") or "").strip()
         if not summary:
@@ -289,7 +306,11 @@ async def analyze_personality_ai(
         profile_vector = _clean_profile_vector(data.get("profileVector"), flat_items)
         source = "ai"
     except Exception as e:
-        print(f"[personality_analysis] LLM 분석 실패, 규칙 기반 fallback 사용: {type(e).__name__}: {e}")
+        logger.warning(
+            "[personality_analysis] LLM 분석 실패, 규칙 기반 fallback 사용: %s: %s",
+            type(e).__name__,
+            e,
+        )
         traits = [
             {
                 "key": item["key"],
