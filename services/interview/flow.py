@@ -25,7 +25,7 @@ from services.recommendation.breed_recommendation import recommend_breed_by_asse
 
 
 # 9문항 면접이 끝난 뒤 질문 생성 API를 다시 불렀을 때의 신호.
-# 최종 결과는 /api/v1/ai/interview/result 한 곳에서만 내려준다.
+# 최종 결과는 /api/ai/interview/result 한 곳에서만 내려준다.
 class InterviewCompletedError(ValueError):
     pass
 
