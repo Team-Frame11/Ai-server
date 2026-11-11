@@ -32,13 +32,12 @@ class BreedAnalysisResponse(BaseModel):
 
 # POST /api/ai/interview/result가 돌려주는 품종 추천 항목.
 # PREF 알고리즘 후보 + NEO/ANGER/PCLR·프로필 기반 성격 분석을 LLM이 종합해
-# 견종 1종과 입양 대상의 성별/나이 범위/몸무게 범위를 정한다.
+# 품종 DB(Redis)에 있는 견종 1종과 추천 성별을 정한다.
 class BreedPreferenceRecommendationResponse(BaseModel):
     recommendation: str = Field(
         ...,
         description=(
-            "LLM이 최종 추천한 견종명. breed_traits.json에서 고른 뒤 "
-            "일반 백엔드 품종 DB(breed.json) 이름으로 맞춘 값이다."
+            "LLM이 최종 추천한 견종명. 품종 DB(Redis)에서 고른 이름 그대로다."
         ),
         examples=["토이푸들"],
     )
@@ -47,24 +46,8 @@ class BreedPreferenceRecommendationResponse(BaseModel):
         description="추천 성별: male(수컷), female(암컷), neutering(중성화)",
         examples=["neutering"],
     )
-    min_age: int = Field(
-        ..., ge=0, le=25, description="추천 최소 나이(연)", examples=[1]
-    )
-    max_age: int = Field(
-        ..., ge=0, le=25, description="추천 최대 나이(연)", examples=[6]
-    )
-    min_weight: float = Field(
-        ..., gt=0, le=100, description="추천 최소 몸무게(kg)", examples=[2.0]
-    )
-    max_weight: float = Field(
-        ..., gt=0, le=100, description="추천 최대 몸무게(kg)", examples=[4.0]
-    )
 
     model_config = {"json_schema_extra": {"example": {
         "recommendation": "토이푸들",
         "gender": "neutering",
-        "min_age": 1,
-        "max_age": 6,
-        "min_weight": 2.0,
-        "max_weight": 4.0,
     }}}
