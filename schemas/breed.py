@@ -11,7 +11,7 @@ class BreedAnalyzeItem(FrontendRequestModel):
     url: str = Field(..., description="분석할 강아지 이미지 URL", examples=["https://image/a.jpg"])
 
 
-# POST /api/v1/ai/breed/analyze 요청 (개수는 매일 달라질 수 있음)
+# POST /api/ai/breed/analyze 요청 (개수는 매일 달라질 수 있음)
 class BreedAnalysisRequest(FrontendRequestModel):
     breeds: list[BreedAnalyzeItem]
 
@@ -25,12 +25,12 @@ class BreedResultItem(BaseModel):
     )
 
 
-# POST /api/v1/ai/breed/analyze 응답
+# POST /api/ai/breed/analyze 응답
 class BreedAnalysisResponse(BaseModel):
     breeds: list[BreedResultItem]
 
 
-# POST /api/v1/ai/interview/result가 돌려주는 품종 추천 항목.
+# POST /api/ai/interview/result가 돌려주는 품종 추천 항목.
 # PREF 알고리즘 후보 + NEO/ANGER/PCLR·프로필 기반 성격 분석을 LLM이 종합해
 # 견종 1종과 입양 대상의 성별/나이 범위/몸무게 범위를 정한다.
 class BreedPreferenceRecommendationResponse(BaseModel):
