@@ -138,11 +138,11 @@ async def generate_follow_up_question(
             last_turn.answer = answer
 
     # 9번째 질문까지 끝났다면 면접은 종료다. 답변은 저장하되 더 질문하지 않고,
-    # 최종 결과(피드백 + 품종 추천)는 /api/v1/ai/interview/result에서 한 번에 준다.
+    # 최종 결과(피드백 + 품종 추천)는 /api/ai/interview/result에서 한 번에 준다.
     if is_interview_complete(session):
         await save_session(session)
         raise InterviewCompletedError(
-            "면접이 이미 끝났습니다. 최종 결과는 POST /api/v1/ai/interview/result로 "
+            "면접이 이미 끝났습니다. 최종 결과는 POST /api/ai/interview/result로 "
             "조회하세요."
         )
 
