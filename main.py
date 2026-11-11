@@ -14,11 +14,6 @@ from api.personality_assessment import scoring_router
 from repositories.redis_client import check_redis_connection
 from services.assessment.questionnaire import QuestionnaireValidationError
 from services.recommendation.breed_catalog import (
-    BREED_SYNC_ENABLED,
-    BREED_SYNC_HOUR,
-    breed_sync_configured,
-    breed_sync_loop,
-    sync_breed_catalog_if_stale,
     RESCUE_API_BASE_URL,
     RESCUE_SYNC_HOUR,
     rescue_breed_sync_loop,
@@ -36,30 +31,6 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning("Redis 연결 실패 - localhost:6379에서 Redis가 실행 중인지 확인하세요")
 
-    # 일반 백엔드 품종 DB(breed.json)를 시작 시 한 번 확인하고,
-    # 이후 매일 오전 5시에 백엔드 GET 엔드포인트로 갱신한다.
-    # BACKEND_BREED_API_URL이 아직 없으면 동기화하지 않고 건너뛴다.
-    breed_sync_task = None
-    if BREED_SYNC_ENABLED and breed_sync_configured():
-        try:
-            refreshed = await sync_breed_catalog_if_stale()
-        except Exception as e:
-            logger.warning(
-                "품종 DB 동기화 실패(백엔드 품종 DB 서버가 응답하는지 확인하세요): %s: %s",
-                type(e).__name__,
-                e,
-            )
-            refreshed = None
-        if refreshed is not None:
-            logger.info("품종 DB 동기화 완료 - %d종", refreshed)
-
-        breed_sync_task = asyncio.create_task(breed_sync_loop(), name="breed-catalog-sync")
-        logger.info("품종 DB 동기화 스케줄 등록 - 매일 오전 %d시 breed.json 갱신", BREED_SYNC_HOUR)
-    else:
-        logger.info(
-            "품종 DB 동기화 비활성화 - BACKEND_BREED_API_URL을 설정하면 시작됩니다"
-        )
-
     # 품종 목록 동기화 스케줄 등록 - 매일 아침 6시에 실행
     # Redis에 목록이 비어 있으면 시작하자마자 한 번 받아온다.
     rescue_sync_task = None
@@ -72,7 +43,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        for task in (breed_sync_task, rescue_sync_task):
+        for task in (rescue_sync_task,):
             if task is not None:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
