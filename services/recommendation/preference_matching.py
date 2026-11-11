@@ -122,18 +122,27 @@ def candidate_breeds(answers: Dict[str, Any]) -> List[Dict[str, Any]]:
             if b["size"] in allowed_sizes and b["space"] <= max_space]
 
 
-def score_breeds(answers: Dict[str, Any], top_n: int = 5) -> List[Dict[str, Any]]:
-    """후보 견종에 유사도 점수를 매겨 상위 top_n개를 반환한다 (LLM 컨텍스트용)."""
+def score_breeds(
+    answers: Dict[str, Any],
+    top_n: int = 5,
+    ignore_constraints: bool = False,
+) -> List[Dict[str, Any]]:
+    """후보 견종에 유사도 점수를 매겨 상위 top_n개를 반환한다 (LLM 컨텍스트용).
+
+    ignore_constraints=True면 공간/크기 hard constraint를 무시하고 전체 특성표에서
+    점수순으로 고른다. 어떤 경우에도 품종 하나는 반환하기 위한 최후 fallback용이다.
+    """
     validate_preference_answers(answers)
     allowed_sizes = SIZE_PREFERENCE_MAP[answers["preferredSize"]]
     max_space = SPACE_ANSWER_MAP[answers["livingSpace"]]
 
     scored: List[Dict[str, Any]] = []
     for breed in BREEDS:
-        if breed["size"] not in allowed_sizes:
-            continue
-        if breed["space"] > max_space:
-            continue
+        if not ignore_constraints:
+            if breed["size"] not in allowed_sizes:
+                continue
+            if breed["space"] > max_space:
+                continue
 
         parts: List[tuple] = [
             (_shedding_fit(answers["sheddingTolerance"], breed["shedding"]), WEIGHTS["shedding"]),
