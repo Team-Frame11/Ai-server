@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -20,11 +20,13 @@ from services.llm.client import create_llm
 from services.llm.context import profile_object
 from services.llm.json_utils import extract_json, json_text
 from services.recommendation.answer_labels import preference_answers_object
-from services.recommendation.breed_catalog import map_to_backend_breed
-from services.recommendation.preference_matching import (
-    PreferenceValidationError,
-    score_breeds,
+from services.recommendation.breed_catalog import (
+    breed_names,
+    fetch_rescue_breeds,
+    load_rescue_breeds_from_redis,
+    map_to_backend_breed,
 )
+from services.recommendation.preference_matching import score_breeds
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,7 @@ _SYSTEM_PROMPT = json_text({
     "objective": (
         "지원자의 PREF 선호도, NEO/ANGER/PCLR 성격검사 응답, AI 최종 피드백, "
         "AI 면접 질문/답변 원문, 회원 프로필을 모두 직접 검토한 뒤, PREF 알고리즘 "
-        "후보 중 가장 적합한 견종 1종과 입양 대상의 성별/나이 범위/몸무게 범위를 결정한다."
+        "후보 중 가장 적합한 견종 1종과 추천 성별을 결정한다."
     ),
     "inputSections": {
         "applicantProfile": (
@@ -63,7 +65,10 @@ _SYSTEM_PROMPT = json_text({
             "PREF 공간/크기 hard constraint를 통과한 견종 후보와 matchScore, "
             "energy/barking/affection/shedding 특성, size, weightKg."
         ),
-        "allowedBreeds": "recommendation으로 고를 수 있는 nameKo 목록.",
+        "allowedBreeds": (
+            "recommendation으로 고를 수 있는 nameKo 목록. 품종 DB에서 조회해 Redis에 "
+            "보관 중인 실제 품종 이름이며, 반환값도 이 목록 안의 이름이어야 한다."
+        ),
         "dataAvailability": "각 자료가 실제로 제공됐는지 여부.",
     },
     "decisionProcedure": [
@@ -78,7 +83,7 @@ _SYSTEM_PROMPT = json_text({
         "6. applicantProfile의 주거 공간/부재 시간/동거인/아이/현재 반려동물/알레르기/경험을 확인한다.",
         "7. 위 근거를 견종 특성(energy, barking, affection, shedding, space, size, weightKg)에 매핑해 "
         "allowedBreeds 중 가장 적합한 1종을 고른다.",
-        "8. 고른 견종과 지원자 상황에 맞는 성별/나이 범위/몸무게 범위를 현실적으로 정한다.",
+        "8. 고른 견종과 지원자 상황에 맞는 성별을 정한다. 근거가 없으면 neutering을 쓴다.",
     ],
     "matchingGuidance": {
         "activity": (
@@ -106,9 +111,6 @@ _SYSTEM_PROMPT = json_text({
         "자료에 없는 내용을 지어내지 않는다. 특히 면접에서 하지 않은 발언이나 프로필에 없는 조건을 추측하지 않는다.",
         "PREF hard constraint(공간/크기)를 위반하는 견종은 고르지 않는다.",
         "gender는 male, female, neutering 중 하나만 쓴다. 성별에 대한 근거가 없으면 neutering을 기본값으로 쓴다.",
-        "min_age/max_age는 입양 대상 개의 나이(연)이며 정수다. 0 이상 25 이하, min_age <= max_age를 지킨다.",
-        "min_weight/max_weight는 kg 단위 실수다. 0보다 크고 100 이하, min_weight <= max_weight를 지킨다. "
-        "견종의 weightKg를 기준으로 현실적인 범위를 만든다.",
         "설명, 이유, 마크다운, 코드펜스 없이 outputFormat의 JSON 객체만 출력한다.",
     ],
     "outputFormat": {
@@ -116,18 +118,10 @@ _SYSTEM_PROMPT = json_text({
         "example": {
             "recommendation": "토이푸들",
             "gender": "neutering",
-            "min_age": 1,
-            "max_age": 6,
-            "min_weight": 2.0,
-            "max_weight": 4.0,
         },
         "keys": {
             "recommendation": "allowedBreeds 중 하나인 견종 한국어명",
             "gender": "male | female | neutering",
-            "min_age": "최소 나이(정수, 연)",
-            "max_age": "최대 나이(정수, 연)",
-            "min_weight": "최소 몸무게(실수, kg)",
-            "max_weight": "최대 몸무게(실수, kg)",
         },
     },
 })
@@ -250,8 +244,9 @@ def _build_input(
             "interviewHistory": bool(interview_turns),
         },
         "note": (
-            "prefAlgorithmCandidates는 PREF 공간/크기 hard constraint를 통과한 후보만 포함한다. "
-            "allowedBreeds 중에서 성격·면접·프로필 근거를 종합해 하나를 고른다."
+            "prefAlgorithmCandidates는 PREF 공간/크기 hard constraint를 통과해 품종 DB 이름으로 "
+            "맞춘 후보만 포함한다. allowedBreeds(품종 DB 목록) 중에서 성격·면접·프로필 근거를 "
+            "종합해 하나를 고른다."
         ),
     }
 
@@ -277,22 +272,36 @@ def _select_candidate(
     return candidates[0]
 
 
-def _to_int(value: Any) -> Optional[int]:
-    if isinstance(value, bool):
+# 특성표 이름 -> 품종 DB 이름 (정확히 같거나 포함 관계면 같은 품종으로 본다)
+def _match_db_name(name: str, db_names: List[str]) -> Optional[str]:
+    requested = _normalize_text(name)
+    if not requested:
         return None
-    try:
-        return int(round(float(value)))
-    except (TypeError, ValueError):
-        return None
+    for db_name in db_names:
+        if _normalize_text(db_name) == requested:
+            return db_name
+    for db_name in db_names:
+        normalized = _normalize_text(db_name)
+        if normalized and (normalized in requested or requested in normalized):
+            return db_name
+    return None
 
 
-def _to_float(value: Any) -> Optional[float]:
-    if isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
+# PREF 후보를 품종 DB(Redis)에 실제로 있는 이름으로 맞춘다.
+# DB 목록이 비었거나 하나도 매칭되지 않으면 원래 후보를 그대로 쓴다.
+def _align_candidates_to_db(
+    candidates: List[Dict[str, Any]],
+    db_names: List[str],
+) -> Optional[List[Dict[str, Any]]]:
+    aligned: List[Dict[str, Any]] = []
+    seen = set()
+    for candidate in candidates:
+        db_name = _match_db_name(candidate["nameKo"], db_names)
+        if db_name is None or db_name in seen:
+            continue
+        seen.add(db_name)
+        aligned.append({**candidate, "nameKo": db_name})
+    return aligned or None
 
 
 def _normalize_gender(value: Any) -> str:
@@ -314,77 +323,15 @@ def _normalize_gender(value: Any) -> str:
     return mapping.get(str(value or "").strip().lower(), "neutering")
 
 
-def _fallback_age_range(breed: Dict[str, Any]) -> Tuple[int, int]:
-    return {
-        "small": (1, 8),
-        "medium": (1, 7),
-        "large": (1, 6),
-    }.get(str(breed.get("size") or "medium"), (1, 7))
-
-
-def _fallback_weight_range(breed: Dict[str, Any]) -> Tuple[float, float]:
-    weight = _to_float(breed.get("weightKg"))
-    if weight is None or weight <= 0:
-        weight = {
-            "small": 5.0,
-            "medium": 15.0,
-            "large": 30.0,
-        }.get(str(breed.get("size") or "medium"), 10.0)
-
-    low = max(0.1, round(weight * 0.8, 1))
-    high = max(low, round(weight * 1.2, 1))
-    if high == low:
-        high = round(low + 1.0, 1)
-    return low, high
-
-
-def _age_range(data: Dict[str, Any], breed: Dict[str, Any]) -> Tuple[int, int]:
-    fallback = _fallback_age_range(breed)
-    low = _to_int(data.get("min_age"))
-    high = _to_int(data.get("max_age"))
-    if low is None or high is None or low < 0 or high > 25 or low > high:
-        return fallback
-
-    if low == high:
-        if high < 25:
-            high += 1
-        elif low > 0:
-            low -= 1
-    return low, high
-
-
-def _weight_range(data: Dict[str, Any], breed: Dict[str, Any]) -> Tuple[float, float]:
-    fallback = _fallback_weight_range(breed)
-    low = _to_float(data.get("min_weight"))
-    high = _to_float(data.get("max_weight"))
-    if low is None or high is None or low <= 0 or high > 100 or low > high:
-        return fallback
-
-    low = round(low, 1)
-    high = round(high, 1)
-    if low == high:
-        if high < 100:
-            high = round(high + 0.5, 1)
-        elif low > 0.5:
-            low = round(low - 0.5, 1)
-    return low, high
-
-
 def _to_response(
     data: Dict[str, Any],
     candidates: List[Dict[str, Any]],
 ) -> BreedPreferenceRecommendationResponse:
     breed = _select_candidate(data.get("recommendation"), candidates)
-    min_age, max_age = _age_range(data, breed)
-    min_weight, max_weight = _weight_range(data, breed)
 
     return BreedPreferenceRecommendationResponse(
         recommendation=breed["nameKo"],
         gender=_normalize_gender(data.get("gender")),
-        min_age=min_age,
-        max_age=max_age,
-        min_weight=min_weight,
-        max_weight=max_weight,
     )
 
 
@@ -392,15 +339,9 @@ def _fallback_response(
     candidates: List[Dict[str, Any]],
 ) -> BreedPreferenceRecommendationResponse:
     breed = candidates[0]
-    min_age, max_age = _fallback_age_range(breed)
-    min_weight, max_weight = _fallback_weight_range(breed)
     return BreedPreferenceRecommendationResponse(
         recommendation=breed["nameKo"],
         gender="neutering",
-        min_age=min_age,
-        max_age=max_age,
-        min_weight=min_weight,
-        max_weight=max_weight,
     )
 
 
@@ -449,9 +390,42 @@ async def recommend_breed_by_assessment(
 
     candidates = score_breeds(record.preference, top_n=CANDIDATE_LIMIT)
     if not candidates:
-        raise PreferenceValidationError(
-            "선호 조건(공간/크기)에 맞는 견종 후보가 없습니다.",
-            field="livingSpace",
+        # hard constraint를 하나도 통과 못 해도 추천은 무조건 하나 뽑는다.
+        # 공간/크기 제약을 무시하고 전체 특성표에서 점수순으로 후보를 만든다.
+        logger.warning(
+            "[breed_recommendation] hard constraint 통과 후보 없음, 제약 무시 fallback 사용"
+        )
+        candidates = score_breeds(
+            record.preference, top_n=CANDIDATE_LIMIT, ignore_constraints=True
+        )
+
+    # 품종 DB에서 조회해 Redis에 보관한 목록을 읽어, AI가 DB에 실제로 있는 품종 중에서
+    # 고르게 한다. Redis가 비었으면 지금 바로 DB에서 받아와 저장한 뒤 쓴다.
+    catalog = await load_rescue_breeds_from_redis()
+    if catalog is None:
+        try:
+            await fetch_rescue_breeds()
+            catalog = await load_rescue_breeds_from_redis()
+        except Exception as e:
+            logger.warning(
+                "[breed_recommendation] 품종 DB 즉시 조회 실패, 특성표 후보 사용: %s: %s",
+                type(e).__name__,
+                e,
+            )
+    db_names = breed_names(catalog)
+    aligned = _align_candidates_to_db(candidates, db_names) if db_names else None
+    if aligned:
+        candidates = aligned
+        logger.info(
+            "[breed_recommendation] 품종 DB %d종 중 후보 %d종 사용: %s",
+            len(db_names),
+            len(candidates),
+            [candidate["nameKo"] for candidate in candidates],
+        )
+    else:
+        logger.info(
+            "[breed_recommendation] Redis 품종 DB 목록이 없어 특성표 후보 %d종 사용",
+            len(candidates),
         )
 
     profile = _resolve_profile(record, session)
@@ -474,7 +448,7 @@ async def recommend_breed_by_assessment(
 
     # breed_traits.json의 한국어명은 일반 백엔드 품종 DB 이름과 다를 수 있으므로
     # 백엔드에서 받아 둔 품종 목록(breed.json)에서 가장 비슷한 이름으로 맞춰 반환한다.
-    backend_name = await map_to_backend_breed(recommended.recommendation)
+    backend_name = await map_to_backend_breed(recommended.recommendation, catalog)
     if backend_name and backend_name != recommended.recommendation:
         recommended = recommended.model_copy(
             update={"recommendation": backend_name}
