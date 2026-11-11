@@ -112,15 +112,15 @@ def questionnaire_validation_exception(
     return JSONResponse(status_code=400, content=body)
 
 # AI 면접 흐름 (총 9문항) + 최종 결과
-# POST /api/v1/ai/interview/questions/first      assessment_id -> 첫 질문
-# POST /api/v1/ai/interview/questions/follow-up  assessment_id + answer -> 다음 질문
-# POST /api/v1/ai/interview/result               최종 피드백 + 견종 추천 한 번에
-app.include_router(interview_router, prefix="/api/v1/ai/interview")
+# POST /api/ai/interview/questions/first      assessment_id -> 첫 질문
+# POST /api/ai/interview/questions/follow-up  assessment_id + answer -> 다음 질문
+# POST /api/ai/interview/result               최종 피드백 + 견종 추천 한 번에
+app.include_router(interview_router, prefix="/api/ai/interview")
 
 # 알고리즘 검사 채점 API (AI 미사용)
-# POST /api/v1/assessment (4개 검사 채점 -> assessment_id로 설문+프로필 저장 -> 점수 요약)
-app.include_router(scoring_router, prefix="/api/v1/assessment")
+# POST /api/assessment (4개 검사 채점 -> assessment_id로 설문+프로필 저장 -> 점수 요약)
+app.include_router(scoring_router, prefix="/api/assessment")
 
 # 견종 이미지 분석
-# POST /api/v1/ai/breed/analyze
-app.include_router(breed_router, prefix="/api/v1/ai/breed")
+# POST /api/ai/breed/analyze
+app.include_router(breed_router, prefix="/api/ai/breed")
