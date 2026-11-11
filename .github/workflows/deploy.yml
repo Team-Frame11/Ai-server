@@ -10,11 +10,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Docker Hub username 정리 (공백/개행 제거)
+        id: hub
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          DHU=$(printf '%s' "$DH_USER" | tr -d '[:space:]')
+          if [ -z "$DHU" ]; then
+            echo "::error::DOCKERHUB_USERNAME 시크릿이 비어 있음"
+            exit 1
+          fi
+          echo "user=$DHU" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ steps.hub.outputs.user }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: docker/build-push-action@v6
@@ -23,7 +35,19 @@ jobs:
           push: true
           platforms: linux/amd64
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/itda-ai:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/itda-ai:${{ github.sha }}
+            ${{ steps.hub.outputs.user }}/itda-ai:latest
+            ${{ steps.hub.outputs.user }}/itda-ai:${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Deploy to EC2
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USERNAME }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: '20m'
+          script: |
+            cd ~/api-server
+            docker compose pull ai
+            docker compose up -d ai
+            docker image prune -f
