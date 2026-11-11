@@ -13,7 +13,7 @@ from services.assessment.questionnaire import (
 )
 
 # 회원 상세정보 조회용 API URL 템플릿
-PROFILE_DETAIL_API_URL = "https://api.internal.example.com/v1/profiles/{id}"
+PROFILE_DETAIL_API_URL = "https://api.internal.example.com/profiles/{id}"
 
 
 # 유무 -> "있음/없음/미입력" 문구 변환
