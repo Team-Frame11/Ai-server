@@ -1,3 +1,14 @@
 # OpenAI API 키 등 로컬 환경변수
 .env
 .env.local
+
+# 파이썬 캐시
+__pycache__/
+*.pyc
+
+# macOS / IDE
+.DS_Store
+.idea/
+
+# 모델 가중치 (355MB - GitHub 100MB 제한으로 push 불가, Dockerfile/EC2로 별도 배포)
+services/llm/assets/model/model.safetensors
