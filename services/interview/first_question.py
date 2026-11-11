@@ -147,7 +147,7 @@ async def generate_first_question(
         # 9문항이 모두 끝났으면 질문 대신 최종 결과를 안내한다.
         if is_interview_complete(session) and pending_turn(session) is None:
             raise InterviewCompletedError(
-                "면접이 이미 끝났습니다. 최종 결과는 POST /api/v1/ai/interview/result로 "
+                "면접이 이미 끝났습니다. 최종 결과는 POST /api/ai/interview/result로 "
                 "조회하세요."
             )
 
