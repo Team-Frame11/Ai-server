@@ -1,0 +1,58 @@
+name: Debug Docker Hub login
+
+on:
+  workflow_dispatch:
+
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 시크릿 상태 검사 (값 자체는 출력하지 않음)
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          echo "username = '$U' (len=${#U})"
+          echo "token 길이 = ${#T} (정상 PAT은 보통 40자 내외, dckr_pat_ 접두어)"
+          echo "token 접두어 = ${T:0:9}"
+          echo "token sha256 앞 12자 = $(printf '%s' "$T" | shasum -a 256 | cut -c1-12)"
+          if printf '%s' "$T" | grep -q '[[:space:]]'; then
+            echo "❌ 토큰에 공백/개행이 포함되어 있음 → 시크릿 오염"
+          else
+            echo "✅ 토큰에 공백/개행 없음"
+          fi
+          if [ -z "$U" ] || [ -z "$T" ]; then
+            echo "❌ 시크릿이 비어 있음 → 시크릿 이름/스코프 확인"
+          fi
+
+      - name: 1) Hub API가 username+토큰 쌍을 인정하는지
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST https://hub.docker.com/v2/users/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"identifier\":\"$U\",\"secret\":\"$T\"}")
+          echo "hub.docker.com/v2/users/login → HTTP $code"
+          [ "$code" = "200" ] && echo "✅ 쌍 정상" || echo "❌ username 또는 토큰이 틀림"
+
+      - name: 2) 데몬과 동일한 절차로 registry 직접 확인
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          JWT=$(curl -s -u "$U:$T" \
+            "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$U/itda-ai:push,pull" \
+            | jq -r '.token // empty')
+          echo "JWT 길이 = ${#JWT}"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $JWT" https://registry-1.docker.io/v2/)
+          echo "registry-1.docker.io/v2/ → HTTP $code"
+          [ "$code" = "200" ] && echo "✅ 레지스트리 인증 정상" || echo "❌ 레지스트리 단계 실패"
+
+      - name: 3) 순수 docker login (--password-stdin, login-action 우회)
+        env:
+          U: ${{ secrets.DOCKERHUB_USERNAME }}
+          T: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$T" | docker login -u "$U" --password-stdin \
+            && echo "✅ docker login 성공"
