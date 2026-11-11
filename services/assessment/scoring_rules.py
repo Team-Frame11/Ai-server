@@ -53,6 +53,13 @@ HIGH_SCORE_THRESHOLD = 60
 GRADE_HIGH = 80
 GRADE_MID = 60
 
+# AI 면접 심사 기준: 보통 수준(평균 50점)이면 바로 합격
+# - overall 50점 이상 + 위험 플래그 없음 → 적격
+# - overall 40점 이상 + PCL-R 극위험 아님 → 조건부 적격 이상(입양 가능)
+READY_OVERALL_LINE = 50
+PASS_OVERALL_LINE = 40
+PASS_ANGER_LINE = 40
+
 ANGER_RISK_HIGH = 75
 ANGER_RISK_MID = 50
 
@@ -244,15 +251,15 @@ def comprehensive_verdict(neo_a, anger_a, pclr_a) -> FinalResult:
     if pclr.grade in ("위험", "극위험"):
         flags.append(f"PCL-R {pclr.grade} - 학대 위험 경고")
 
-    weak_tests = [test.name for test in results if test.index < 50]
+    weak_tests = [test.name for test in results if test.index < PASS_OVERALL_LINE]
     if weak_tests:
         flags.append(f"50점 미만: {', '.join(weak_tests)}")
 
     # 최종 등급 판정
-    if overall >= GRADE_HIGH and not flags:
+    if overall >= READY_OVERALL_LINE and not flags:
         grade = "적격"
         comment = "양육 적합"
-    elif overall < ANGER_RISK_MID or pclr.grade == "극위험":
+    elif overall < PASS_OVERALL_LINE or pclr.grade == "극위험":
         grade = "부적격"
         comment = "양육 비권장"
     else:
@@ -311,16 +318,16 @@ def to_json_data(final: FinalResult) -> dict:
 #
 # total은 입양 가능 여부로, 아래 중 하나라도 해당하면 false(부적격)이다.
 #   1. PCL-R 위험도(risk = 100 - pclr 백분율) >= PCLR_RISK_EXTREME(70) : 극위험군, 학대 위험
-#   2. anger 백분율 < ANGER_RISK_MID(50)                             : 공격성 관리 위험군
-#   3. 세 검사 평균(overall) < ANGER_RISK_MID(50)                    : 전반적 준비 부족
+#   2. anger 백분율 < PASS_ANGER_LINE(40)                            : 공격성 관리 위험군
+#   3. 세 검사 평균(overall) < PASS_OVERALL_LINE(40)                  : 전반적 준비 부족
 def simple_adoption_summary(final: FinalResult) -> Dict[str, object]:
     neo, anger, pclr = final.tests[0], final.tests[1], final.tests[2]
     pclr_risk = round(100 - pclr.index, 1)
 
     total = not (
         pclr_risk >= PCLR_RISK_EXTREME
-        or anger.index < ANGER_RISK_MID
-        or final.overall < ANGER_RISK_MID
+        or anger.index < PASS_ANGER_LINE
+        or final.overall < PASS_OVERALL_LINE
     )
 
     return {
