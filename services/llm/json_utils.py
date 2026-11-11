@@ -10,6 +10,24 @@ def json_text(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, indent=2)
 
 
+# LLM 응답 객체 -> 본문 문자열 (문자열/블록 응답 모두 처리)
+def response_text(response: Any) -> str:
+    content = getattr(response, "content", response)
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    return str(content or "")
+
+
+# 응답이 왜 비었는지 로그에 남길 때 쓰는 종료 사유
+# (reasoning 모델은 "length"면 사고 토큰만 쓰고 본문이 비어 있을 수 있다)
+def response_finish_reason(response: Any) -> str:
+    metadata = getattr(response, "response_metadata", None) or {}
+    return str(metadata.get("finish_reason") or "")
+
+
 # 문자열 리터럴을 건너뛰며 첫 번째로 균형이 맞는 {...} 블록을 찾음
 def _extract_balanced_object(text: str) -> Optional[str]:
     start = text.find("{")
@@ -70,4 +88,6 @@ def extract_json(text: str) -> Dict[str, Any]:
             except json.JSONDecodeError:
                 continue
 
-    raise ValueError(f"LLM 응답에서 JSON 객체를 찾을 수 없습니다: {raw[:200]}")
+    raise ValueError(
+        f"LLM 응답에서 JSON 객체를 찾을 수 없습니다(응답 {len(raw)}자): {raw[:200]}"
+    )
