@@ -65,7 +65,7 @@ class VerdictItem(BaseModel):
 
 
 # 최종 피드백 요청: assessment_id로 검사지 + AI 면접 기록을 한 번에 조회한다.
-# (내부 서비스용 입력 모델 - 최종 결과 API는 /api/v1/ai/interview/result)
+# (내부 서비스용 입력 모델 - 최종 결과 API는 /api/ai/interview/result)
 class FinalFeedbackRequest(FrontendRequestModel):
     # 검사지 + AI 면접이 묶여 있는 검사 ID
     assessment_id: str = Field(..., description="설문 제출로 발급된 assessment_id")
