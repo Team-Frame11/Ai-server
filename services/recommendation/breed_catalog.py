@@ -20,17 +20,17 @@ logger = logging.getLogger(__name__)
 
 # 일반 백엔드 서버의 품종 DB 조회(GET) 엔드포인트.
 # 배포/개발 환경에서 BACKEND_BREED_API_URL 을 넣으면 정해진 시각에 하루 1회 동기화된다.
-# BACKEND_BREED_API_URL="http://localhost:8080/api/v1/breeds"
+# BACKEND_BREED_API_URL="http://localhost:8080/api/breeds"
 BACKEND_BREED_API_URL = os.getenv("BACKEND_BREED_API_URL", "").strip()
 
 # 품종 목록 API - 매일 아침 6시에 최신 견종 목록을 받아 Redis에 보관한다.
 # 일반 백엔드의 품종 조회 엔드포인트로, ["말티즈", "푸들", ...] 형태의 배열을 준다.
 # 실제 도메인은 api.dgsw-ix.com (dgsw-ix.com 에는 A 레코드가 없다).
 RESCUE_API_BASE_URL = os.getenv(
-    "RESCUE_API_BASE_URL", "https://api.dgsw-ix.com/api/v1/searches/animals/breeds"
+    "RESCUE_API_BASE_URL", "https://api.dgsw-ix.com/api/searches/animals/breeds"
 ).strip()
-# 품종 목록 API는 JWT 인증이 필요하다. /auth/login 으로 토큰을 발급받아 Bearer로 보낸다.
-RESCUE_LOGIN_URL = os.getenv("RESCUE_LOGIN_URL", "https://api.dgsw-ix.com/auth/login").strip()
+# 품종 목록 API는 JWT 인증이 필요하다. /api/auth/login 으로 토큰을 발급받아 Bearer로 보낸다.
+RESCUE_LOGIN_URL = os.getenv("RESCUE_LOGIN_URL", "https://api.dgsw-ix.com/api/auth/login").strip()
 RESCUE_USERNAME = os.getenv("RESCUE_USERNAME", "kimjio").strip()
 RESCUE_PASSWORD = os.getenv("RESCUE_PASSWORD", "qwer1234")
 # 구출 DB 품종 목록을 보관하는 Redis 키. TTL은 두지 않는다(영구 보관, 매일 갱신).
@@ -109,7 +109,7 @@ def rescue_sync_configured() -> bool:
     return bool(RESCUE_API_BASE_URL)
 
 
-# /auth/login 으로 JWT(accessToken)를 발급받는다. 토큰 수명이 짧아 동기화마다 새로 받는다.
+# /api/auth/login 으로 JWT(accessToken)를 발급받는다. 토큰 수명이 짧아 동기화마다 새로 받는다.
 async def _rescue_access_token(client: httpx.AsyncClient) -> str:
     response = await client.post(
         RESCUE_LOGIN_URL,
@@ -251,7 +251,7 @@ def breed_names(catalog: Optional[Dict[str, Any]] = None) -> List[str]:
 
 
 # ---------------------------------------------------------------------------
-# 일반 백엔드 품종 목록(api.dgsw-ix.com/api/v1/searches/animals/breeds) -> Redis (TTL 없이 영구 보관)
+# 일반 백엔드 품종 목록(api.dgsw-ix.com/api/searches/animals/breeds) -> Redis (TTL 없이 영구 보관)
 # ---------------------------------------------------------------------------
 async def fetch_rescue_breeds() -> List[str]:
     """백엔드에서 견종 이름만 조회해 Redis에 저장하고, 저장한 이름 목록을 돌려준다.
