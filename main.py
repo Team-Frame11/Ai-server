@@ -13,6 +13,8 @@ from api.interview import router as interview_router
 from api.personality_assessment import scoring_router
 from repositories.redis_client import check_redis_connection
 from services.assessment.questionnaire import QuestionnaireValidationError
+from services.llm.image_classifier import model_status as breed_model_status
+from services.recommendation.breed_analysis import callback_status as breed_callback_status
 from services.recommendation.breed_catalog import (
     RESCUE_API_BASE_URL,
     RESCUE_SYNC_HOUR,
@@ -30,6 +32,22 @@ async def lifespan(app: FastAPI):
         logger.info("Redis 연결 성공 - 설문/면접 세션 저장 준비 완료")
     else:
         logger.warning("Redis 연결 실패 - localhost:6379에서 Redis가 실행 중인지 확인하세요")
+
+    # 견종 분석 준비 상태를 기동 시점에 남긴다.
+    # 여기서 경고가 뜨면 요청에는 200 ACK만 나가고 결과는 백엔드로 오지 않는다.
+    breed_model = breed_model_status()
+    if not breed_model["weights_found"]:
+        logger.warning(
+            "견종 분석 모델 가중치 없음 - POST /api/ai/breed/analyze 분석이 실패합니다: %s "
+            "(BREED_MODEL_DIR 지정 또는 가중치 볼륨 마운트 필요)",
+            breed_model["weights_path"],
+        )
+
+    callback = breed_callback_status()
+    if not callback["url_configured"]:
+        logger.warning("BREED_CALLBACK_URL 미설정 - 품종 분석 결과를 백엔드로 보낼 수 없습니다")
+    else:
+        logger.info("품종 분석 콜백 대상: %s (auth=%s)", callback["url"], callback["auth"])
 
     # 품종 목록 동기화 스케줄 등록 - 매일 아침 6시에 실행
     # Redis에 목록이 비어 있으면 시작하자마자 한 번 받아온다.
