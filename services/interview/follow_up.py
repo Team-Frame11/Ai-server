@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from services.llm.client import create_llm
 from services.llm.json_utils import extract_json, json_text
+from services.llm.usage import log_usage
 from models.session import InterviewTurn
 from schemas.interview import (
     ApplicantProfile,
@@ -30,7 +31,7 @@ from services.interview.flow import (
 )
 from services.interview.session import (
     append_turn_to_session,
-    history_object,
+    interview_memory,
     save_session,
 )
 
@@ -40,46 +41,38 @@ LLM = create_llm(500)
 
 
 # 시스템 프롬프트 -> JSON 객체로 전달
+# 매 턴 반복되는 고정 비용이라 규칙만 남기고 입력 설명/예시는 최소화한다.
 SYSTEM_PROMPT = json_text({
-    "role": "유기견 입양 상담 전문가",
+    "role": "유기견 입양 면접관",
     "task": (
-        "Redis에 저장된 설문 답안(NEO/ANGER/PCLR/PREF), 지원자 프로필, "
-        "이전 AI 면접의 질문/답변을 모두 고려해 다음 후속 질문 하나를 만든다. "
-        f"면접은 총 {TOTAL_INTERVIEW_QUESTIONS}개의 짧은 질문으로 진행한다."
+        "지원자 프로필·검사 결과·면접 기록을 근거로 다음 질문 1개를 만든다. "
+        f"면접은 총 {TOTAL_INTERVIEW_QUESTIONS}문항이다."
     ),
-    "inputSections": {
-        "profile": "주거 공간, 하루 부재 시간, 동거인/아이/현재 반려동물/알레르기/양육 경험.",
-        "personality": "NEO/ANGER/PCLR 설문 원점수(문항 순서대로).",
-        "preference": "PREF 6문항의 답변과 한국어 라벨 (선호 공간/크기/활동량/소음/애정/털).",
-        "conversation": "지금까지의 AI 면접 질문/답변 기록. role이 'none'이면 답변 대기 중.",
-        "latestAnswer": "직전 질문에 대한 지원자의 이번 답변.",
-        "questionNumber": "이번에 만들 질문의 순번 (1부터 시작).",
-        "totalQuestions": f"전체 질문 수 ({TOTAL_INTERVIEW_QUESTIONS}).",
+    "input": {
+        "profile": "주거/부재시간/동거인·아이·반려동물/알레르기/양육 경험",
+        "personality": "NEO/ANGER/PCLR 원점수",
+        "preference": "PREF 6문항 답변",
+        "interview": {
+            "questions": "이미 한 질문 목록",
+            "answers": "questions와 같은 순서의 답변. 없으면 null",
+            "coveredAreas": "이미 다룬 영역",
+            "questionNumber": "이번 질문 번호",
+            "totalQuestions": f"전체 문항 수 ({TOTAL_INTERVIEW_QUESTIONS})",
+        },
     },
     "rules": [
-        "설문 답안, 프로필, 이전 질문/답변을 모두 근거로 이어서 묻는다.",
-        "conversation.messages의 role이 'ai'인 발화는 우리가 던진 질문, 'user'인 발화는 지원자의 답변이다.",
-        "이미 충분히 확인된 내용을 반복해서 묻지 않는다.",
-        "성격검사 점수를 그대로 인용하거나 판단 문구를 만들지 않는다.",
-        "항상 한국어로 답변한다.",
-        "질문은 딱 1개만 만들고, 공감이나 인사말 없이 질문 문장만 출력한다.",
-        "질문은 한 문장, 25~40자 내외로 짧게 만든다. 한 질문에서 한 가지만 묻는다.",
-        f"면접은 {TOTAL_INTERVIEW_QUESTIONS}개 질문으로 다음 영역을 고루 다룬다: "
-        f"{', '.join(INTERVIEW_AREAS)}.",
-        "이미 다룬 영역은 conversation에서 확인하고, 아직 확인되지 않은 영역 중 "
-        "하나를 골라 짧게 묻는다.",
-        "입양 적합성 판단에 필요한 정보(주거 공간/주소/직장/부재 시간/동거인 유무/"
-        "반려동물 유무·수/알레르기/자녀 유무/반려 경험, 그리고 지원자의 성향이나 "
-        "양육 태도)가 아직 부족하면 그 부분을 우선적으로 묻는다.",
-        "questionNumber가 totalQuestions와 같으면 남은 핵심 확인 사항 하나를 짧게 묻고 끝낸다.",
+        "questions에 있는 질문과 같은 내용을 다시 묻지 않는다.",
+        "answers에서 확인된 사실을 근거로 이어서 묻는다.",
+        f"아직 안 다룬 영역 중 판단에 중요한 것 하나를 고른다: {', '.join(INTERVIEW_AREAS)}.",
+        "주거/주소/직장/부재시간/동거인/반려동물/알레르기/자녀/양육 경험이 비어 있으면 먼저 묻는다.",
+        "성격검사 점수를 인용하거나 판정 문구를 만들지 않는다.",
+        "한국어로, 공감·인사말 없이 질문 문장 1개만 출력한다.",
+        "한 문장 25~40자, 한 번에 한 가지만 묻는다.",
+        "questionNumber가 totalQuestions와 같으면 남은 핵심 확인 하나만 묻고 끝낸다.",
     ],
-    "outputFormat": {
-        "type": "json",
-        "description": "아래 키만 가진 JSON 객체만 출력한다. 다른 문장은 쓰지 않는다.",
-        "example": {"question": "하루 중 돌봄에 쓸 수 있는 시간은 얼마나 되나요?"},
-        "keys": {
-            "question": "지원자에게 던질 후속 질문 (한 문장, 1개)",
-        },
+    "output": {
+        "question": "지원자에게 던질 질문 1개",
+        "area": f"{', '.join(INTERVIEW_AREAS)} 중 하나",
     },
 })
 
@@ -87,9 +80,10 @@ SYSTEM_PROMPT = json_text({
 FALLBACK_QUESTION = "하루 중 돌봄에 쓸 수 있는 시간은 어느 정도인가요?"
 
 
-# Redis 세션의 설문/프로필 + 면접 이력을 LLM 입력으로 만든다.
+# Redis 세션의 설문/프로필 + 면접 기억을 LLM 입력으로 만든다.
+# 대화록 전체 대신 질문 원문 + 압축된 답변만 보낸다.
 def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
-    input_obj: Dict[str, Any] = history_object(session.history)
+    input_obj: Dict[str, Any] = {}
 
     profile = None
     if session.assessment.profile:
@@ -104,10 +98,16 @@ def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
     if preference:
         input_obj["preference"] = preference["preference"]
 
-    input_obj["latestAnswer"] = (payload.answer or "").strip() or "답변 없음"
+    input_obj.update(interview_memory(session.history))
+    # 질문 기록 없이 답변만 온 예외 상황에서는 이번 답변만 따로 붙인다.
+    if not session.history:
+        answer = (payload.answer or "").strip()
+        if answer:
+            input_obj["interview"]["currentAnswer"] = answer[:600]
+
     # 이번에 만들 질문의 순번과 전체 질문 수: 남은 질문에 맞춰 영역을 배분한다.
-    input_obj["questionNumber"] = len(session.history) + 1
-    input_obj["totalQuestions"] = TOTAL_INTERVIEW_QUESTIONS
+    input_obj["interview"]["questionNumber"] = len(session.history) + 1
+    input_obj["interview"]["totalQuestions"] = TOTAL_INTERVIEW_QUESTIONS
     return input_obj
 
 
@@ -115,6 +115,20 @@ def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
 def _render_message(data: Dict[str, Any], raw_text: str) -> str:
     question = str(data.get("question") or "").strip()
     return question or raw_text.strip()
+
+
+# LLM이 고른 확인 영역을 INTERVIEW_AREAS 값으로 정규화한다.
+# 목록에 없는 값은 저장하지 않는다(잘못된 기억이 쌓이는 것을 막는다).
+def _area_of(data: Dict[str, Any]) -> Optional[str]:
+    raw = str(data.get("area") or "").strip()
+    if not raw:
+        return None
+    if raw in INTERVIEW_AREAS:
+        return raw
+    for area in INTERVIEW_AREAS:
+        if area in raw or raw in area:
+            return area
+    return None
 
 
 # 후속 질문 생성: Redis 세션(assessment_id)의 설문/프로필/질문·답변 이력을
@@ -146,16 +160,19 @@ async def generate_follow_up_question(
             "조회하세요."
         )
 
+    area: Optional[str] = None
     try:
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
             HumanMessage(content=json_text(_input_object(payload, session))),
         ]
         response = await LLM.ainvoke(messages)
+        log_usage("interview.follow_up", response)
         raw_text = response.content
         try:
             data = extract_json(raw_text)
             message = _render_message(data, raw_text)
+            area = _area_of(data)
         except Exception:
             message = (raw_text or "").strip() or FALLBACK_QUESTION
     except Exception as e:
@@ -166,9 +183,9 @@ async def generate_follow_up_question(
         )
         message = FALLBACK_QUESTION
 
-    logger.info("[follow_up] %s", message)
+    logger.info("[follow_up] %s (area=%s)", message, area)
 
-    turn = InterviewTurn(question=message)
+    turn = InterviewTurn(question=message, area=area)
     session = await append_turn_to_session(session, turn)
 
     return question_response(session, message, len(session.history))
