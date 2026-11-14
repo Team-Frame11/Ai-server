@@ -20,6 +20,7 @@ from services.llm.json_utils import (
     response_finish_reason,
     response_text,
 )
+from services.llm.usage import log_usage
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +248,7 @@ async def generate_total_verdict(
                 _input_object(feedback, profile, preference, turns)
             )),
         ])
+        log_usage("interview.final_verdict", response)
         raw_text = response_text(response)
         if not raw_text.strip():
             # 추론 모델이 토큰 예산을 사고에 다 쓰면 본문이 빈 채로 온다. 한 번 더 시도한다.
@@ -260,6 +262,7 @@ async def generate_total_verdict(
                     _input_object(feedback, profile, preference, turns)
                 )),
             ])
+            log_usage("interview.final_verdict.retry", response)
             raw_text = response_text(response)
         data: Dict[str, Any] = {}
         try:
