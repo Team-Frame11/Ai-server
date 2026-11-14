@@ -11,6 +11,9 @@ from pydantic import BaseModel, Field
 class InterviewTurn(BaseModel):
     question: str
     answer: Optional[str] = None
+    # 이 질문이 다룬 확인 영역(INTERVIEW_AREAS 중 하나).
+    # 질문 생성 시 "이미 다룬 영역"을 대화록 없이 판단하는 데 쓴다.
+    area: Optional[str] = None
 
 
 # assessment_id 하나에 함께 저장되는 검사지 결과.
