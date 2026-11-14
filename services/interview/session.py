@@ -31,6 +31,42 @@ async def append_turn_to_session(
     return session
 
 
+# 후속 질문 생성용 면접 기억.
+#  - 질문 원문은 전부 남긴다(같은 질문을 반복하지 않기 위해).
+#  - 답변은 마지막 턴만 길게, 이전 턴은 미리보기 길이로 자른다.
+#  - 최종 판정은 history_object로 전문을 쓰므로 여기서는 압축만 한다.
+ANSWER_PREVIEW_CHARS = 200
+LATEST_ANSWER_CHARS = 600
+MEMORY_MAX_TURNS = 12
+
+
+def interview_memory(history: List[InterviewTurn]) -> Dict[str, Any]:
+    turns = history[-MEMORY_MAX_TURNS:]
+    questions: List[str] = []
+    answers: List[Optional[str]] = []
+    covered: List[str] = []
+
+    for index, turn in enumerate(turns):
+        questions.append(turn.question)
+        text = (turn.answer or "").strip()
+        limit = (
+            LATEST_ANSWER_CHARS
+            if index == len(turns) - 1
+            else ANSWER_PREVIEW_CHARS
+        )
+        answers.append(text[:limit] if text else None)
+        if turn.area and turn.area not in covered:
+            covered.append(turn.area)
+
+    return {
+        "interview": {
+            "questions": questions,
+            "answers": answers,
+            "coveredAreas": covered,
+        }
+    }
+
+
 # LLM 프롬프트를 위한 JSON 객체: role/message 형태의 대화 기록
 #  - role: "ai"(질문) / "user"(답변) / "none"(아직 답변 없음)
 def history_object(history: List[InterviewTurn], max_turns: int = 12) -> Dict[str, Any]:
