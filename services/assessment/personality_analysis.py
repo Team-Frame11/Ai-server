@@ -14,6 +14,7 @@ from services.llm.json_utils import (
     response_text,
 )
 from services.llm.context import profile_object
+from services.llm.usage import log_usage
 
 logger = logging.getLogger(__name__)
 
@@ -289,6 +290,7 @@ async def analyze_personality_ai(
             HumanMessage(content=json_text(input_obj)),
         ]
         response = await LLM.ainvoke(messages)
+        log_usage("assessment.personality_analysis", response)
         content = response_text(response)
         if not content.strip():
             # 추론 모델이 토큰 예산을 사고에 다 쓰면 본문이 빈 채로 온다. 한 번 더 시도한다.
@@ -297,6 +299,7 @@ async def analyze_personality_ai(
                 response_finish_reason(response),
             )
             response = await LLM.ainvoke(messages)
+            log_usage("assessment.personality_analysis.retry", response)
             content = response_text(response)
         data = extract_json(content)
         traits = _merge_llm_result(data, flat_items)
