@@ -19,6 +19,7 @@ from services.assessment.personality_analysis import TEST_META
 from services.llm.client import create_llm
 from services.llm.context import profile_object
 from services.llm.json_utils import extract_json, json_text
+from services.llm.usage import log_usage
 from services.recommendation.answer_labels import preference_answers_object
 from services.recommendation.breed_catalog import (
     breed_names,
@@ -358,6 +359,7 @@ async def _recommend_with_llm(
         )),
     ]
     response = await LLM.ainvoke(messages)
+    log_usage("recommendation.breed", response)
     data = extract_json(response.content)
     return _to_response(data, candidates)
 
