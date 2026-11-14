@@ -7,6 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from services.llm.client import create_llm
 from services.llm.json_utils import extract_json, json_text
+from services.llm.usage import log_usage
 from models.session import InterviewSession, InterviewTurn
 from schemas.interview import (
     ApplicantProfile,
@@ -167,6 +168,7 @@ async def generate_first_question(
             HumanMessage(content=json_text(_input_object(payload, session))),
         ]
         response = await LLM.ainvoke(messages)
+        log_usage("interview.first_question", response)
         raw_text = response.content
         try:
             data = extract_json(raw_text)
