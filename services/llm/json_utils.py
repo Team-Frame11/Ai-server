@@ -6,8 +6,9 @@ from typing import Any, Dict, Optional
 
 
 # 파이썬 객체 -> LLM 프롬프트에 넣을 JSON 문자열로 변환
+# 들여쓰기/공백은 모델에게 의미가 없고 토큰만 쓰므로 compact 형태로 직렬화한다.
 def json_text(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, indent=2)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 # LLM 응답 객체 -> 본문 문자열 (문자열/블록 응답 모두 처리)
