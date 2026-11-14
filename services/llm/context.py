@@ -12,10 +12,6 @@ from services.assessment.questionnaire import (
     validate_answer_value,
 )
 
-# 회원 상세정보 조회용 API URL 템플릿
-PROFILE_DETAIL_API_URL = "https://api.internal.example.com/profiles/{id}"
-
-
 # 유무 -> "있음/없음/미입력" 문구 변환
 def _yes_no(value: Optional[bool]) -> str:
     if value is None:
@@ -35,7 +31,6 @@ def profile_object(profile: Optional[ApplicantProfile]) -> Dict[str, Any]:
 
     data: Dict[str, Any] = {
         "status": "provided",
-        "id": profile.id,
         "livingSpace": profile.living_space or "미입력",
         "address": profile.address or "미입력",
         "workplace": profile.workplace or "미입력",
@@ -46,7 +41,6 @@ def profile_object(profile: Optional[ApplicantProfile]) -> Dict[str, Any]:
         "hasAllergy": _yes_no(profile.has_allergy),
         "hasChild": _yes_no(profile.has_child),
         "hasExperience": _yes_no(profile.has_experience),
-        "detailApiUrl": PROFILE_DETAIL_API_URL.format(id=profile.id),
     }
     return {"profile": data}
 
@@ -138,11 +132,11 @@ def scored_assessment_object(
             # 저장된 PREF가 검증 불가한 경우 점수만 생략한다.
             pass
 
+    # 점수/판정만 보낸다. 검사별 서술형 analysis는 원점수와 중복이고 길어서 제외한다.
     return {
         "scores": scores,
         "passed": summary["total"],
         "verdict": data["verdict"],
-        "analysis": data["personalityAnalysis"],
     }
 
 
