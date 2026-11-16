@@ -8,19 +8,84 @@ import threading
 from io import BytesIO
 from typing import Any, Dict, Iterable, List, Union
 
+# 모델은 항상 로컬 파일에서만 읽는다. Hugging Face Hub 메타데이터 조회는
+# 외부 네트워크가 막힌 EC2 컨테이너에서 import/로딩을 수 분간 멈추게 만들 수 있다.
+# transformers를 import하기 전에 설정해야 효과가 있다.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+# torch.compile/dynamo는 이 추론 경로에서 쓰지 않는다. 일부 torch 빌드에서
+# torchvision import 시 dynamo 초기화가 멈추는 문제를 피한다.
+os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
+
 import httpx
 import torch
 from PIL import Image as PILImage
 from transformers import AutoImageProcessor, SiglipForImageClassification
 
 # 모델 가중치는 355MB라 git에 올리지 않고(EC2/Docker에서 별도 배포) 컨테이너에 마운트한다.
-# 마운트 경로가 코드 기본 경로와 다르면 BREED_MODEL_DIR로 지정한다.
-MODEL_DIR = os.getenv("BREED_MODEL_DIR", "").strip() or os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "assets", "model"
-)
+# 저장소 기본 경로(services/llm/assets/model)와 EC2의 ai-models 디렉터리를 모두 찾는다.
+_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(_MODULE_DIR))
 
 # 가중치 파일명 (존재 여부를 먼저 확인해 원인을 분명히 알려준다)
 MODEL_WEIGHTS_FILE = "model.safetensors"
+# 로딩에 반드시 필요한 파일 3개. 하나라도 없으면 로딩이 실패하므로 상태에 함께 노출한다.
+REQUIRED_MODEL_FILES = (MODEL_WEIGHTS_FILE, "config.json", "preprocessor_config.json")
+
+
+def _model_dir_candidates() -> List[str]:
+    """가중치를 찾을 후보 디렉터리를 우선순위대로 돌려준다.
+
+    EC2 compose가 호스트의 ~/api-server/ai-models 를 여러 경로로 마운트할 수 있어
+    BREED_MODEL_DIR(및 그 하위)와 컨테이너/저장소의 관례적인 경로를 모두 확인한다.
+    """
+    env_dir = os.getenv("BREED_MODEL_DIR", "").strip()
+    candidates: List[str] = []
+
+    if env_dir:
+        candidates.append(env_dir)
+        # BREED_MODEL_DIR이 상위 디렉터리(예: /app)를 가리키는 경우도 허용한다.
+        candidates.extend(
+            os.path.join(env_dir, name) for name in ("ai-models", "breed", "model")
+        )
+
+    candidates.extend(
+        [
+            os.path.join(_MODULE_DIR, "assets", "model"),
+            os.path.join(_PROJECT_ROOT, "ai-models"),
+            os.path.join(_PROJECT_ROOT, "models", "breed"),
+            "/app/ai-models",
+            "/app/models/breed",
+            "/models/breed",
+            "/models",
+            "/ai-models",
+        ]
+    )
+
+    # 중복 경로를 제거한다.
+    seen = set()
+    unique: List[str] = []
+    for path in candidates:
+        normalized = os.path.normpath(path)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        unique.append(normalized)
+    return unique
+
+
+def _resolve_model_dir() -> str:
+    """가중치 파일이 실제로 있는 디렉터리를 찾는다. 못 찾으면 기본 후보를 돌려준다."""
+    candidates = _model_dir_candidates()
+    for candidate in candidates:
+        if os.path.isfile(os.path.join(candidate, MODEL_WEIGHTS_FILE)):
+            return candidate
+    # 진단 로그/에러 메시지가 의도한 경로를 보여주도록 첫 후보를 유지한다.
+    return candidates[0]
+
+
+MODEL_DIR = _resolve_model_dir()
 
 _model = None
 _processor = None
@@ -104,11 +169,20 @@ def _checkpoint_transformers_version(weights_path: str) -> str:
 
 # 모델 준비 상태. 배포 환경에서 Swagger/헬스체크로 확인할 때 쓴다.
 def model_status() -> Dict[str, Any]:
+    global MODEL_DIR
+    # 마운트가 늦게 붙는 경우에도 실제 위치를 다시 찾아 보여준다.
+    if not os.path.isfile(os.path.join(MODEL_DIR, MODEL_WEIGHTS_FILE)):
+        MODEL_DIR = _resolve_model_dir()
+
     weights_path = os.path.join(MODEL_DIR, MODEL_WEIGHTS_FILE)
     return {
         "model_dir": MODEL_DIR,
         "weights_path": weights_path,
         "weights_found": os.path.isfile(weights_path),
+        "missing_files": [
+            name for name in REQUIRED_MODEL_FILES if not os.path.isfile(os.path.join(MODEL_DIR, name))
+        ],
+        "candidates": _model_dir_candidates(),
         "loaded": _model is not None and _processor is not None,
         "device": str(_device) if _device is not None else None,
     }
@@ -116,29 +190,46 @@ def model_status() -> Dict[str, Any]:
 
 # 모델/프로세서를 최초 1회만 로딩(지연 로딩)
 def _ensure_loaded():
-    global _model, _processor, _device
+    global _model, _processor, _device, MODEL_DIR
     if _model is not None and _processor is not None:
         return
     with _load_lock:
         # 락을 기다리는 동안 다른 스레드가 이미 로드했을 수 있다.
         if _model is not None and _processor is not None:
             return
+
+        # 기동 후 마운트가 바뀌었을 수 있으므로 로딩 직전에 실제 경로를 다시 찾는다.
+        MODEL_DIR = _resolve_model_dir()
         weights_path = os.path.join(MODEL_DIR, MODEL_WEIGHTS_FILE)
-        if not os.path.isfile(weights_path):
+        missing = [
+            name
+            for name in REQUIRED_MODEL_FILES
+            if not os.path.isfile(os.path.join(MODEL_DIR, name))
+        ]
+        if missing:
             raise BreedModelUnavailableError(
-                f"견종 분류 모델 가중치를 찾을 수 없습니다: {weights_path}. "
-                "가중치(model.safetensors)를 이 경로에 마운트하거나 "
-                f"BREED_MODEL_DIR 환경변수로 실제 경로를 지정하세요. 현재 MODEL_DIR={MODEL_DIR}"
+                f"견종 분류 모델 파일을 찾을 수 없습니다: {missing} (dir={MODEL_DIR}). "
+                "EC2의 ai-models 디렉터리(model.safetensors, config.json, "
+                "preprocessor_config.json)를 컨테이너에 마운트하거나 "
+                f"BREED_MODEL_DIR 환경변수로 실제 경로를 지정하세요. "
+                f"탐색한 경로={_model_dir_candidates()}"
             )
 
         try:
             _device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             # EC2에 외부 네트워크가 없어도 로컬 파일만으로 로딩한다(허브 다운로드 시도 금지).
-            _model = SiglipForImageClassification.from_pretrained(MODEL_DIR, local_files_only=True)
+            _model = SiglipForImageClassification.from_pretrained(
+                MODEL_DIR,
+                local_files_only=True,
+                use_safetensors=True,
+            )
             _model.to(_device)
             _model.eval()
 
-            _processor = AutoImageProcessor.from_pretrained(MODEL_DIR, local_files_only=True)
+            _processor = AutoImageProcessor.from_pretrained(
+                MODEL_DIR,
+                local_files_only=True,
+            )
         except Exception as exc:
             _model = None
             _processor = None
