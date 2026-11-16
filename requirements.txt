@@ -19,7 +19,10 @@ langchain-openai==1.6.0
 openai==3.6.0
 
 # 강아지 사진 견종 분류 (SigLIP)
+# 주의: model.safetensors는 transformers 4.51.0.dev0으로 저장된 체크포인트다.
+# 5.x는 SigLIP 분류 헤드 구조가 달라 가중치가 일부 무시되고 예측이 부정확해진다.
+# 체크포인트를 다시 저장하지 않는 한 4.51.0으로 고정한다.
 torch==2.13.0
 torchvision==0.28.0
-transformers==5.16.1
+transformers==4.51.0
 pillow==12.3.0
