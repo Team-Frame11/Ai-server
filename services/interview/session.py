@@ -35,7 +35,7 @@ async def append_turn_to_session(
 #  - 질문 원문은 전부 남긴다(같은 질문을 반복하지 않기 위해).
 #  - 답변은 마지막 턴만 길게, 이전 턴은 미리보기 길이로 자른다.
 #  - 최종 판정은 history_object로 전문을 쓰므로 여기서는 압축만 한다.
-ANSWER_PREVIEW_CHARS = 200
+ANSWER_PREVIEW_CHARS = 400
 LATEST_ANSWER_CHARS = 600
 MEMORY_MAX_TURNS = 12
 

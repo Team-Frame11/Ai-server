@@ -55,7 +55,8 @@ async def resolve_interview_session(
     session = await resolve_session(assessment_id=identifier)
     if session is None:
         raise AssessmentNotFoundError(
-            f"assessment_id에 해당하는 설문 결과가 없습니다: {identifier or '(없음)'}"
+            f"assessment_id가 없습니다: {identifier or '(없음)'}. "
+            "설문 제출로 발급받은 assessment_id인지 확인해 주세요."
         )
     return session
 
@@ -189,7 +190,8 @@ async def build_interview_result(
     session = await resolve_session(assessment_id=assessment_id)
     if session is None:
         raise AssessmentNotFoundError(
-            f"assessment_id에 해당하는 검사/면접 결과가 없습니다: {payload.assessment_id}"
+            f"assessment_id가 없습니다: {payload.assessment_id or '(없음)'}. "
+            "설문 제출로 발급받은 assessment_id인지 확인해 주세요."
         )
 
     cached = _cached_result(session)
