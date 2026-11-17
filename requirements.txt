@@ -25,4 +25,7 @@ openai==3.6.0
 torch==2.13.0
 torchvision==0.28.0
 transformers==4.51.0
+# transformers 4.51.0의 from_pretrained는 내부적으로 accelerate의 init_empty_weights()를
+# 호출한다. accelerate가 없으면 NameError로 모델 로딩이 실패해 모든 추론이 502가 된다.
+accelerate==1.6.0
 pillow==12.3.0
