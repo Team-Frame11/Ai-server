@@ -22,11 +22,19 @@ from services.llm.context import (
     preference_object,
     profile_object,
 )
+from services.interview.answer_guard import (
+    ANSWER_CHECK_PROMPT,
+    MAX_REASKS,
+    answer_status,
+    is_problem,
+    reask_message,
+)
 from services.interview.flow import (
     INTERVIEW_AREAS,
     InterviewCompletedError,
     is_interview_complete,
     question_response,
+    reask_response,
     resolve_interview_session,
 )
 from services.interview.session import (
@@ -56,6 +64,7 @@ SYSTEM_PROMPT = json_text({
             "questions": "이미 한 질문 목록",
             "answers": "questions와 같은 순서의 답변. 없으면 null",
             "coveredAreas": "이미 다룬 영역",
+            "currentAnswer": "이번 요청에 들어온 답변. answerStatus 판정 대상",
             "questionNumber": "이번 질문 번호",
             "totalQuestions": f"전체 문항 수 ({TOTAL_INTERVIEW_QUESTIONS})",
         },
@@ -70,14 +79,24 @@ SYSTEM_PROMPT = json_text({
         "한 문장 25~40자, 한 번에 한 가지만 묻는다.",
         "questionNumber가 totalQuestions와 같으면 남은 핵심 확인 하나만 묻고 끝낸다.",
     ],
+    "answerCheck": ANSWER_CHECK_PROMPT,
     "output": {
-        "question": "지원자에게 던질 질문 1개",
+        "answerStatus": "ok | profanity | nonsense (currentAnswer 판정)",
+        "reaskMessage": (
+            "answerStatus가 ok가 아니면 다시 답해 달라는 주의 문장 1개, ok면 빈 문자열"
+        ),
+        "question": "지원자에게 던질 다음 질문 1개",
         "area": f"{', '.join(INTERVIEW_AREAS)} 중 하나",
     },
 })
 
 # LLM을 쓸 수 없을 때 대신 던지는 기본 후속 질문
 FALLBACK_QUESTION = "하루 중 돌봄에 쓸 수 있는 시간은 어느 정도인가요?"
+
+# 9문항이 모두 끝난 뒤 질문 API를 다시 부른 경우의 안내 문구
+INTERVIEW_COMPLETED_MESSAGE = (
+    "면접이 이미 끝났습니다. 최종 결과는 POST /api/ai/interview/result로 조회하세요."
+)
 
 
 # Redis 세션의 설문/프로필 + 면접 기억을 LLM 입력으로 만든다.
@@ -99,11 +118,10 @@ def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
         input_obj["preference"] = preference["preference"]
 
     input_obj.update(interview_memory(session.history))
-    # 질문 기록 없이 답변만 온 예외 상황에서는 이번 답변만 따로 붙인다.
-    if not session.history:
-        answer = (payload.answer or "").strip()
-        if answer:
-            input_obj["interview"]["currentAnswer"] = answer[:600]
+    # 이번 요청의 답변은 아직 기록에 반영되기 전이므로 따로 붙여 판정 대상임을 알린다.
+    answer = (payload.answer or "").strip()
+    if answer:
+        input_obj["interview"]["currentAnswer"] = answer[:600]
 
     # 이번에 만들 질문의 순번과 전체 질문 수: 남은 질문에 맞춰 영역을 배분한다.
     input_obj["interview"]["questionNumber"] = len(session.history) + 1
@@ -115,6 +133,13 @@ def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
 def _render_message(data: Dict[str, Any], raw_text: str) -> str:
     question = str(data.get("question") or "").strip()
     return question or raw_text.strip()
+
+
+# AI가 쓴 "다시 답변해 주세요" 주의 문장 (없으면 빈 문자열).
+def _reask_text(data: Dict[str, Any]) -> str:
+    return str(
+        data.get("reaskMessage") or data.get("reask_message") or ""
+    ).strip()
 
 
 # LLM이 고른 확인 영역을 INTERVIEW_AREAS 값으로 정규화한다.
@@ -144,23 +169,21 @@ async def generate_follow_up_question(
     if not session.history and payload.previous_turns:
         session.history = list(payload.previous_turns)
 
-    # 직전 질문(마지막 턴)에 이번 요청의 답변을 채운다.
+    # 이번 요청의 답변이 붙을 직전 질문(마지막 미답변 턴).
     answer = (payload.answer or "").strip()
-    if answer and session.history:
-        last_turn = session.history[-1]
-        if not last_turn.answer:
-            last_turn.answer = answer
+    pending: Optional[InterviewTurn] = None
+    if answer and session.history and not session.history[-1].answer:
+        pending = session.history[-1]
 
-    # 9번째 질문까지 끝났다면 면접은 종료다. 답변은 저장하되 더 질문하지 않고,
+    # 9번째 질문까지 끝나고 새로 판정할 답변도 없으면 면접은 종료다.
     # 최종 결과(피드백 + 품종 추천)는 /api/ai/interview/result에서 한 번에 준다.
-    if is_interview_complete(session):
+    if is_interview_complete(session) and pending is None:
         await save_session(session)
-        raise InterviewCompletedError(
-            "면접이 이미 끝났습니다. 최종 결과는 POST /api/ai/interview/result로 "
-            "조회하세요."
-        )
+        raise InterviewCompletedError(INTERVIEW_COMPLETED_MESSAGE)
 
     area: Optional[str] = None
+    status: Optional[str] = None
+    reask_text = ""
     try:
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
@@ -173,6 +196,8 @@ async def generate_follow_up_question(
             data = extract_json(raw_text)
             message = _render_message(data, raw_text)
             area = _area_of(data)
+            status = answer_status(data)
+            reask_text = _reask_text(data)
         except Exception:
             message = (raw_text or "").strip() or FALLBACK_QUESTION
     except Exception as e:
@@ -182,6 +207,32 @@ async def generate_follow_up_question(
             type(e).__name__, e,
         )
         message = FALLBACK_QUESTION
+
+    # AI가 욕설/이상한 답변으로 판정하면 새 질문을 만들지 않고,
+    # 같은 질문에 다시 답해 달라는 안내를 그대로 내려준다.
+    if pending is not None and is_problem(status) and pending.reask_count < MAX_REASKS:
+        pending.reask_count += 1
+        await save_session(session)
+        position = next(
+            index
+            for index, turn in enumerate(session.history)
+            if turn is pending
+        )
+        logger.info("[follow_up] 부적절한 답변(%s), 같은 질문 재요청", status)
+        return reask_response(
+            session,
+            reask_message(status, reask_text, pending.question),
+            position + 1,
+        )
+
+    # 정상 답변(또는 재요청 횟수 초과)이면 직전 질문의 답변으로 기록한다.
+    if pending is not None:
+        pending.answer = answer
+
+    # 마지막(9번째) 답변까지 기록되면 면접은 끝난다.
+    if is_interview_complete(session):
+        await save_session(session)
+        raise InterviewCompletedError(INTERVIEW_COMPLETED_MESSAGE)
 
     logger.info("[follow_up] %s (area=%s)", message, area)
 

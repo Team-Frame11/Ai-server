@@ -99,6 +99,23 @@ def question_response(
     )
 
 
+# 답변이 부적절해 같은 질문을 다시 물을 때의 응답.
+# 새 질문을 추가하지 않았으므로 질문 수는 그대로이고 면접도 끝나지 않는다.
+def reask_response(
+    session: InterviewSession,
+    message: str,
+    question_number: int,
+) -> InterviewFlowResponse:
+    return InterviewFlowResponse(
+        assessment_id=assessment_id_of(session),
+        end=False,
+        question=message,
+        question_number=min(question_number, TOTAL_INTERVIEW_QUESTIONS),
+        total_questions=TOTAL_INTERVIEW_QUESTIONS,
+        question_count=asked_count(session),
+    )
+
+
 # 9문항이 끝난 뒤 LLM이 모든 자료를 종합한 최종 피드백을 만든다.
 # 결과는 번들에 저장해 두고 재호출 시 같은 문장/합격 여부를 돌려준다.
 async def build_total_verdict(session: InterviewSession) -> TotalVerdict:

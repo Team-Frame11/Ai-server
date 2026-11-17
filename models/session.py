@@ -14,6 +14,9 @@ class InterviewTurn(BaseModel):
     # 이 질문이 다룬 확인 영역(INTERVIEW_AREAS 중 하나).
     # 질문 생성 시 "이미 다룬 영역"을 대화록 없이 판단하는 데 쓴다.
     area: Optional[str] = None
+    # 욕설/무성의한 답변으로 같은 질문을 다시 물은 횟수.
+    # 일정 횟수를 넘기면 답변을 그대로 기록하고 다음 질문으로 넘어간다.
+    reask_count: int = 0
 
 
 # assessment_id 하나에 함께 저장되는 검사지 결과.
