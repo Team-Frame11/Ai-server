@@ -8,6 +8,8 @@ import threading
 from io import BytesIO
 from typing import Any, Dict, Iterable, List, Union
 
+import config  # noqa: F401  # transformers import 전에 .env 적용
+
 # 모델은 항상 로컬 파일에서만 읽는다. Hugging Face Hub 메타데이터 조회는
 # 외부 네트워크가 막힌 EC2 컨테이너에서 import/로딩을 수 분간 멈추게 만들 수 있다.
 # transformers를 import하기 전에 설정해야 효과가 있다.

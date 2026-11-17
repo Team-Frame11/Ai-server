@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+import config  # noqa: F401  # 모듈 import 전에 .env 적용
 from services.llm.image_classifier import MIXED_BREED_LABEL, analyze_breeds_from_urls
 from services.recommendation.preference_matching import breed_name_ko
 from schemas.breed import BreedAnalysisRequest, BreedAnalysisResponse, BreedResultItem

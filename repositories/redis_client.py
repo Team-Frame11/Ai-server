@@ -5,6 +5,8 @@ import os
 
 import redis.asyncio as redis
 
+import config  # noqa: F401  # 모듈 import 전에 .env 적용
+
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_DB = int(os.getenv("REDIS_DB", "0"))

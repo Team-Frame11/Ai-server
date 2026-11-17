@@ -4,6 +4,9 @@ import os
 from contextlib import asynccontextmanager, suppress
 from typing import Dict
 
+# 모듈 import 시점에 os.getenv를 읽으므로, 다른 import보다 .env를 먼저 적용한다.
+import config  # noqa: F401
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse

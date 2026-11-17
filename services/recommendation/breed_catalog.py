@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 
+import config  # noqa: F401  # 모듈 import 전에 .env 적용
 from repositories.redis_client import redis_client
 from services.llm.client import create_llm
 from services.llm.json_utils import extract_json, json_text
