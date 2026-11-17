@@ -21,6 +21,7 @@ from services.llm.context import (
     personality_from_answers,
     preference_object,
     profile_object,
+    survey_object,
 )
 from services.interview.answer_guard import (
     ANSWER_CHECK_PROMPT,
@@ -58,6 +59,7 @@ SYSTEM_PROMPT = json_text({
     ),
     "input": {
         "profile": "주거/부재시간/동거인·아이·반려동물/알레르기/양육 경험",
+        "survey": "설문 답변을 문장으로 바꾼 사실(프로필 + 문항별 답변 뜻)",
         "personality": "NEO/ANGER/PCLR 원점수",
         "preference": "PREF 6문항 답변",
         "interview": {
@@ -80,7 +82,11 @@ SYSTEM_PROMPT = json_text({
         "자연스러우면 이전 답변을 짧게 인용해 이어서 묻는다.",
         f"아직 안 다룬 영역 중 판단에 중요한 것 하나를 고른다: {', '.join(INTERVIEW_AREAS)}.",
         "주거/주소/직장/부재시간/동거인/반려동물/알레르기/자녀/양육 경험이 비어 있으면 먼저 묻는다.",
-        "성격검사 점수를 인용하거나 판정 문구를 만들지 않는다.",
+        "survey의 설문 사실을 먼저 읽는다. 답변이 없는 영역은 survey 내용을 근거로 "
+        "구체화해서 묻는다. 단, 이미 충분히 확인된 내용은 다시 묻지 않는다.",
+        "면접 답변이 survey의 사실과 다르면(예: 프로필 주거 형태 '아파트'인데 면접에서 "
+        "'주택'이라고 함) 어느 쪽이 맞는지 확인 질문으로 바로잡는다. 추궁하지 않는다.",
+        "성격검사 점수나 설문 문항 원문을 그대로 인용하거나 판정 문구를 만들지 않는다.",
         "한국어로, 공감·인사말 없이 질문 문장 1개만 출력한다.",
         "한 문장 25~45자, 한 번에 한 가지만 묻는다.",
         "questionNumber가 totalQuestions와 같으면 남은 핵심 확인 하나만 묻고 끝낸다.",
@@ -114,6 +120,15 @@ def _input_object(payload: FollowUpRequest, session) -> Dict[str, Any]:
     if session.assessment.profile:
         profile = ApplicantProfile(**session.assessment.profile)
     input_obj["profile"] = profile_object(profile)["profile"]
+
+    # 설문 답변 숫자를 문항 원문 + 답변 뜻으로 풀어 다음 질문의 근거로 쓴다.
+    input_obj.update(
+        survey_object(
+            session.assessment.raw_answers,
+            session.assessment.preference,
+            profile,
+        )
+    )
 
     personality = personality_from_answers(session.assessment.raw_answers)
     if personality is not None:

@@ -22,6 +22,7 @@ from services.llm.context import (
     preference_object,
     profile_object,
     scored_assessment_object,
+    survey_object,
 )
 from services.interview.flow import (
     INTERVIEW_AREAS,
@@ -57,6 +58,11 @@ SYSTEM_PROMPT = json_text({
         "근거로 판단한다.",
         "근거 없는 내용을 추측하지 않는다.",
         "항상 한국어로 답변한다.",
+        "survey는 설문 답변을 문장으로 바꾼 사실이다. 이미 답한 내용은 다시 묻지 말고 "
+        "그 내용을 근거로 구체적으로 확인한다.",
+        "회원정보 프로필과 선호(PREF)가 어긋나면 실제 상황을 확인하는 질문을 한다. "
+        "예: 주거 형태가 '아파트'인데 선호 공간이 '좁은 실내 공간(원룸)'이면 실제 주거 형태를 묻는다.",
+        "설문 점수나 문항 원문을 그대로 읽어 주지 않는다.",
         "질문은 딱 1개만 만들고, 공감이나 인사말 없이 질문 문장만 출력한다.",
         "질문은 한 문장, 25~40자 내외로 짧게 만든다. 한 질문에서 한 가지만 묻는다.",
         f"면접은 {TOTAL_INTERVIEW_QUESTIONS}개 질문으로 다음 영역을 고루 다룬다: "
@@ -96,6 +102,10 @@ def _input_object(
     input_obj: Dict[str, Any] = {
         "profile": profile_object(profile)["profile"],
     }
+    # 설문 답변 숫자를 문항 원문 + 답변 뜻으로 풀어서 근거로 쓸 수 있게 한다.
+    input_obj.update(
+        survey_object(answers, session.assessment.preference, profile)
+    )
     if personality is not None:
         input_obj["personality"] = personality
 
