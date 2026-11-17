@@ -58,7 +58,7 @@ def _name_ko(label: str) -> str:
     return breed_name_ko(label) or _SPECIAL_NAME_KO.get(label, label)
 
 
-# 콜백 설정 상태. 배포 환경에서 /api/ai/breed/model/status로 한 번에 확인한다.
+# 콜백 설정 상태. 서버 기동 시 로그로 남겨 배포 환경에서 바로 확인한다.
 def callback_status() -> Dict[str, Any]:
     return {
         "url_configured": bool(_CALLBACK_URL),
