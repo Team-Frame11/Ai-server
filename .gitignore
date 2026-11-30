@@ -1,6 +1,12 @@
-# OpenAI API 키 등 로컬 환경변수
+# OpenAI API 키 등 환경변수 파일 (템플릿 포함, git에 올리지 않음)
 .env
 .env.local
+.env*
+
+# 테스트 코드/설정 (git에 올리지 않음)
+tests/
+test_server/
+pytest.ini
 
 # 파이썬 캐시
 __pycache__/
