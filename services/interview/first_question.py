@@ -81,6 +81,13 @@ SYSTEM_PROMPT = json_text({
     },
 })
 
+# 면접 시작 인사. 첫 질문 앞에만 붙이고, 세션에도 함께 저장한다.
+FIRST_GREETING = (
+    "안녕하세요! AI 면접에 참여해 주셔서 감사합니다. "
+    "설문조사에 끝까지 정성껏 응답해 주신 덕분에 준비가 잘 되었습니다. "
+    "편안한 마음으로 아래 질문부터 차근차근 답변해 주세요."
+)
+
 # LLM을 쓸 수 없을 때 대신 던지는 기본 첫 질문
 FALLBACK_QUESTION = "하루 중 반려동물과 지낼 수 있는 시간은 얼마나 되나요?"
 
@@ -192,6 +199,9 @@ async def generate_first_question(
             type(e).__name__, e,
         )
         message = FALLBACK_QUESTION
+
+    # 면접 시작 인사 + 첫 질문. 세션에도 같은 문장을 남겨 재호출 시에도 동일하게 내려준다.
+    message = f"{FIRST_GREETING}\n\n{message}"
 
     logger.info("[first_question] %s", message)
 
