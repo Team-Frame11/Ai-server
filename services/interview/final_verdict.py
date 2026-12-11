@@ -60,14 +60,14 @@ SYSTEM_PROMPT = json_text({
         "4. 면접 답변을 검증한다. 돌봄 계획이 구체적인지, 생활 패턴과 일관되는지, "
         "문제 상황에서의 대처가 현실적인지, 입양 동기와 각오가 진지한지 확인한다.",
         "5. 교차 검증한다. 검사 점수와 면접 답변이 어긋나는 지점(예: 책임감 점수는 높지만 "
-        "산책·병원·비용 계획을 전혀 말하지 못함)을 반드시 찾아 언급한다.",
-        "6. 위 근거를 종합해 입양을 진행해도 좋을지 내부적으로 정한다. "
-        "그 판단은 문장에 드러내지 않고, 강점과 보완점, 다음 단계로 풀어서 전한다.",
+        "산책·병원·비용 계획을 말하지 못함)을 찾아 언급한다.",
+        "6. 위 근거로 입양 진행 여부를 내부적으로 정한다. 그 판단은 문장에 드러내지 않고 "
+        "강점, 보완점, 다음 단계로 풀어서 전한다.",
     ],
     "scoreInterpretation": {
         "80-100": "강점이 뚜렷하다. 면접에서도 일관되면 적극적으로 긍정 평가한다.",
         "60-79": "전반적으로 안정적이다. 면접 답변으로 보완 근거를 확인한다.",
-        "40-59": "보통 수준이다. 기본적인 돌봄 의지가 확인되면 긍정적으로 평가하고, 부족한 부분만 보완 과제로 제안한다.",
+        "40-59": "보통 수준이다. 돌봄 의지가 확인되면 긍정적으로 평가하고, 부족한 부분만 보완 과제로 제안한다.",
         "0-39": "위험 신호다. 양육 부담 상황에서의 대처와 보완 계획을 반드시 확인한다.",
     },
     "goodSignals": [
@@ -93,11 +93,10 @@ SYSTEM_PROMPT = json_text({
         "칭찬만 늘어놓지 말고 보완점과 다음 단계를 구체적으로 제시한다.",
         "면접 답변을 가장 중요한 실제 근거로 삼되, 설문/프로필과 교차 검증한다.",
         "PCL-R 위험 신호나 공격성 조절 위험이 있으면 조심스럽지만 분명하게 언급한다.",
-        "완벽한 계획을 요구하지 않는다. 설문 평균이 50점 이상(보통 수준)이고 "
-        "명백한 위험 신호가 없으면 긍정적으로 평가한다.",
-        "기본적인 돌봄 의지와 현실적인 계획만 확인되면 충분히 잘하고 있다고 말하고, "
-        "부족한 부분은 다음에 준비할 일로 제안한다.",
-        "답변 누락이나 경험 부족만으로 부정적으로 말하지 않는다. 부족한 점은 보완 과제로 안내한다.",
+        "완벽한 계획을 요구하지 않는다. 설문 평균이 50점 이상이고 명백한 위험 신호가 없으면 "
+        "긍정적으로 평가한다.",
+        "기본적인 돌봄 의지와 현실적인 계획만 확인되면 충분히 잘하고 있다고 말한다. "
+        "답변 누락이나 경험 부족은 다음에 준비할 일로 제안한다.",
 
         # 말투: 딱딱한 평가 단어 대신, 사용자를 존중하는 코칭 문장으로 쓴다.
         "지원자를 '사용자님'이라고 부르고, 따뜻하고 정중한 존댓말로 쓴다.",
@@ -149,6 +148,14 @@ class TotalVerdict:
 
 _VERDICT_PATTERN = re.compile(r"최종\s*판정\s*[:：]\s*([^.\n]{0,40})")
 _FALSE_VERDICTS = ("부적격", "보류", "탈락")
+# 검사 요약에는 내부 등급 단어가 섞일 수 있다. 사용자 문장에 그대로 넣지 않는다.
+_GRADE_WORDS = ("적격", "합격", "판정", "보류", "탈락")
+
+
+def _without_grade_words(text: str) -> str:
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    kept = [s for s in sentences if not any(word in s for word in _GRADE_WORDS)]
+    return " ".join(kept).strip()
 
 
 # LLM이 true/false를 문자열로 돌려준 경우까지 받아준다.
@@ -265,17 +272,17 @@ def _fallback_verdict(feedback: FinalFeedbackResponse) -> str:
     if strong:
         parts.append(
             f"사용자님은 {_labels(strong)}에서 좋은 모습을 보여 주셨어요 "
-            f"(점수 {_scores(strong)})."
+            f"({_scores(strong)})."
         )
 
-    summary = feedback.personalityAnalysis.overallSummary.strip()
+    summary = _without_grade_words(feedback.personalityAnalysis.overallSummary.strip())
     if summary:
         parts.append(summary)
 
     if growth:
         parts.append(
-            f"{_labels(growth)}은(는) 조금 더 준비하시면 좋을 것 같아요 "
-            f"(점수 {_scores(growth)})."
+            f"{_labels(growth)} 부분은 조금 더 준비하시면 좋을 것 같아요 "
+            f"({_scores(growth)})."
         )
 
     if feedback.passed:
