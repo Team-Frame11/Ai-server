@@ -101,18 +101,20 @@ class InterviewResultRequest(FrontendRequestModel):
 class InterviewResultResponse(BaseModel):
     total_verdict: str = Field(
         ...,
-        description="설문·프로필·AI 면접을 종합한 최종 피드백 문장",
+        description=(
+            "설문·프로필·AI 면접을 종합한 최종 피드백 문장. "
+            "강점과 보완점을 구체적인 근거와 함께 부드럽게 전한다."
+        ),
         examples=[
-            "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
-            "책임감이 높아 입양 적합으로 판단됩니다."
+            "사용자님은 책임감과 공감 능력에서 좋은 모습을 보여 주셨어요. "
+            "면접에서 산책과 병원 방문 계획을 구체적으로 말씀해 주셔서 "
+            "꾸준히 돌볼 수 있는 분이라고 느꼈습니다. "
+            "다만 바쁜 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요."
         ],
     )
     total: bool = Field(
         ...,
-        description=(
-            "AI 최종 판정 기준 면접 합격 여부. 적격/조건부 적격이면 true, "
-            "보류/부적격이면 false"
-        ),
+        description="입양을 진행해도 좋은지에 대한 내부 판단 (true/false)",
         examples=[True],
     )
     recommendation: str = Field(
@@ -128,8 +130,10 @@ class InterviewResultResponse(BaseModel):
 
     model_config = {"json_schema_extra": {"example": {
         "total_verdict": (
-            "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
-            "책임감이 높아 입양 적합으로 판단됩니다."
+            "사용자님은 책임감과 공감 능력에서 좋은 모습을 보여 주셨어요. "
+            "면접에서 산책과 병원 방문 계획을 구체적으로 말씀해 주셔서 "
+            "꾸준히 돌볼 수 있는 분이라고 느꼈습니다. "
+            "다만 바쁜 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요."
         ),
         "total": True,
         "recommendation": "토이푸들",

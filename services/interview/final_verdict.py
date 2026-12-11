@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 LLM = create_llm(1200)
 
 SYSTEM_PROMPT = json_text({
-    "role": "유기견 입양 심사위원장 · 반려동물 행동/복지 전문가 (10년 이상 경력)",
+    "role": "유기견 입양 상담 코치 · 반려동물 행동/복지 전문가 (10년 이상 경력)",
     "task": (
         "지원자의 설문 4개 채점 결과, 알고리즘 종합 판정, 회원 프로필, "
         f"AI 면접 {TOTAL_INTERVIEW_QUESTIONS}문항의 질문/답변을 모두 통틀어 최종 종합 피드백(total_verdict)을 작성한다."
@@ -61,13 +61,13 @@ SYSTEM_PROMPT = json_text({
         "문제 상황에서의 대처가 현실적인지, 입양 동기와 각오가 진지한지 확인한다.",
         "5. 교차 검증한다. 검사 점수와 면접 답변이 어긋나는 지점(예: 책임감 점수는 높지만 "
         "산책·병원·비용 계획을 전혀 말하지 못함)을 반드시 찾아 언급한다.",
-        "6. 위 근거를 종합해 '적격/조건부 적격/보류/부적격' 중 하나를 분명히 정하고, "
-        "그 이유와 다음 단계를 제시한다.",
+        "6. 위 근거를 종합해 입양을 진행해도 좋을지 내부적으로 정한다. "
+        "그 판단은 문장에 드러내지 않고, 강점과 보완점, 다음 단계로 풀어서 전한다.",
     ],
     "scoreInterpretation": {
         "80-100": "강점이 뚜렷하다. 면접에서도 일관되면 적극적으로 긍정 평가한다.",
         "60-79": "전반적으로 안정적이다. 면접 답변으로 보완 근거를 확인한다.",
-        "40-59": "보통 수준이다. 기본적인 돌봄 의지가 확인되면 '적격'으로 판정하고, 부족한 부분만 보완 과제로 제안한다.",
+        "40-59": "보통 수준이다. 기본적인 돌봄 의지가 확인되면 긍정적으로 평가하고, 부족한 부분만 보완 과제로 제안한다.",
         "0-39": "위험 신호다. 양육 부담 상황에서의 대처와 보완 계획을 반드시 확인한다.",
     },
     "goodSignals": [
@@ -94,14 +94,24 @@ SYSTEM_PROMPT = json_text({
         "면접 답변을 가장 중요한 실제 근거로 삼되, 설문/프로필과 교차 검증한다.",
         "PCL-R 위험 신호나 공격성 조절 위험이 있으면 조심스럽지만 분명하게 언급한다.",
         "완벽한 계획을 요구하지 않는다. 설문 평균이 50점 이상(보통 수준)이고 "
-        "명백한 위험 신호가 없으면 '적격'으로 판정한다.",
-        "기본적인 돌봄 의지와 현실적인 계획만 확인되면 '적격'으로 판정하고, "
-        "부족한 부분은 보완 과제로 제안한다.",
-        "답변 누락이나 경험 부족만으로 보류/부적격을 주지 않는다. 부족한 점은 보완 과제로 안내한다.",
-        "최종 결정은 첫 문장에 '최종 판정: 적격', '최종 판정: 조건부 적격', "
-        "'최종 판정: 보류', '최종 판정: 부적격' 중 하나의 형식으로 분명히 쓴다.",
-        "total은 최종 판정과 반드시 일치시킨다. 적격/조건부 적격이면 true, "
-        "보류/부적격이면 false(JSON boolean)로 쓴다.",
+        "명백한 위험 신호가 없으면 긍정적으로 평가한다.",
+        "기본적인 돌봄 의지와 현실적인 계획만 확인되면 충분히 잘하고 있다고 말하고, "
+        "부족한 부분은 다음에 준비할 일로 제안한다.",
+        "답변 누락이나 경험 부족만으로 부정적으로 말하지 않는다. 부족한 점은 보완 과제로 안내한다.",
+
+        # 말투: 딱딱한 평가 단어 대신, 사용자를 존중하는 코칭 문장으로 쓴다.
+        "지원자를 '사용자님'이라고 부르고, 따뜻하고 정중한 존댓말로 쓴다.",
+        "첫 문장은 잘한 점과 강점을 구체적인 근거와 함께 말한다. "
+        "예: '산책과 병원 계획을 구체적으로 말씀해 주셔서 안정적인 돌봄이 가능해 보여요.'",
+        "이어서 보완할 점을 부드럽게 말한다. "
+        "예: '다만 바쁜 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요.'",
+        "각 평가에는 점수나 면접 답변 등 구체적인 근거를 붙인다. 근거 없는 칭찬이나 지적을 하지 않는다.",
+        "'적격', '부적격', '보류', '탈락', '합격', '불합격', '판정', '평가 결과' 같은 "
+        "단정적인 평가 단어를 쓰지 않는다.",
+        "진행이 어렵다고 보면 '지금은 조금 더 준비가 필요해 보여요'처럼 이유와 함께 부드럽게 말한다.",
+        "마지막 문장은 응원이나 다음 단계 제안으로 끝낸다.",
+        "total은 내부 판단과 맞춘다. 입양을 진행해도 좋다고 보면 true, "
+        "큰 걱정이 남으면 false(JSON boolean)로 쓰고, 문장에는 true/false를 쓰지 않는다.",
         "한국어로 6~10문장, 3~5개 문단으로 자연스럽게 쓴다.",
         "마크다운, 이모지, 번호 목록, 제목 기호를 쓰지 않는다.",
         "반드시 outputFormat의 JSON 객체만 출력하고 다른 문장은 쓰지 않는다.",
@@ -110,28 +120,30 @@ SYSTEM_PROMPT = json_text({
         "type": "json",
         "example": {
             "total_verdict": (
-                "최종 판정: 적격. 설문과 면접을 종합하면 돌봄 계획이 구체적이고 "
-                "책임감이 높아 입양 적격으로 판단됩니다. 다만 초기 한 달은 산책 "
-                "시간을 조금 더 확보하는 것이 좋습니다."
+                "사용자님은 책임감과 공감 능력에서 특히 좋은 모습을 보여 주셨어요. "
+                "면접에서 아침저녁 산책과 병원 방문 계획을 구체적으로 말씀해 주셔서 "
+                "꾸준히 돌볼 수 있는 분이라고 느꼈습니다. "
+                "다만 집을 비우는 시간이 긴 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요. "
+                "지금의 계획에 작은 여유를 더하면 아이와 안정적으로 지낼 수 있을 것 같습니다."
             ),
             "total": True,
         },
         "keys": {
             "total_verdict": "지원자에게 전달할 최종 종합 피드백 전문 (6~10문장)",
             "total": (
-                "AI 면접 합격 여부. 최종 판정이 적격/조건부 적격이면 true, "
-                "보류/부적격이면 false (JSON boolean)"
+                "입양을 진행해도 좋은지에 대한 내부 판단. true/false (JSON boolean). "
+                "문장에는 쓰지 않는다."
             ),
         },
     },
 })
 
 
-# 최종 판정 결과: AI가 쓴 피드백 전문 + AI 면접 합격 여부
+# 최종 코칭 문구 + 입양 진행 여부
 @dataclass(frozen=True)
 class TotalVerdict:
     total_verdict: str
-    # true = 합격(적격/조건부 적격), false = 보류/탈락(부적격)
+    # true = 입양 진행 가능, false = 조금 더 준비가 필요함
     total: bool
 
 
@@ -152,8 +164,8 @@ def _coerce_total(value: Any) -> Optional[bool]:
     return None
 
 
-# 최종 피드백 문장의 판정 구절로 합격 여부를 판단한다.
-# LLM이 total을 빼먹었거나 JSON이 아닌 문장만 돌려준 경우의 보조 수단.
+# 예전 형식('최종 판정: ...')이 캐시에 남아 있을 때를 위한 판정 독해.
+# 새 문구는 단정적인 단어를 쓰지 않으므로, total이 없으면 알고리즘 결과를 따른다.
 def decide_total(verdict_text: str, passed: bool) -> bool:
     match = _VERDICT_PATTERN.search(verdict_text)
     segment = match.group(1) if match else verdict_text[:200]
@@ -196,7 +208,12 @@ def _input_object(
     return {
         "questionnaire": {
             "traitScores": trait_scores,
-            "algorithmVerdict": feedback.verdict.model_dump(),
+            # 내부 등급 이름(적격/부적격)은 문장에 새지 않도록 빼고, 점수와 위험 신호만 넘긴다.
+            "algorithmVerdict": {
+                "overall": feedback.verdict.overall,
+                "flags": feedback.verdict.flags,
+                "note": "내부 계산값이다. 등급 이름을 그대로 인용하지 않는다.",
+            },
             "passed": feedback.passed,
         },
         "aiPersonalityAnalysis": {
@@ -221,17 +238,57 @@ def _input_object(
     }
 
 
-# LLM을 쓸 수 없을 때도 최소한의 최종 피드백을 만든다.
+# LLM을 쓸 수 없을 때도 점수를 근거로 강점과 보완점을 부드럽게 정리한다.
 def _fallback_verdict(feedback: FinalFeedbackResponse) -> str:
-    decision = (
-        "입양 절차를 진행할 수 있습니다."
-        if feedback.passed
-        else "현재는 추가 상담과 보완이 필요합니다."
+    traits = sorted(
+        feedback.personalityAnalysis.traits,
+        key=lambda trait: trait.score,
+        reverse=True,
     )
-    return (
-        f"최종 판정: {feedback.verdict.grade}. "
-        f"{feedback.personalityAnalysis.overallSummary} {decision}"
-    )
+
+    def _labels(items: List[Any]) -> str:
+        return ", ".join(trait.label for trait in items)
+
+    def _scores(items: List[Any]) -> str:
+        return ", ".join(f"{trait.score:g}점" for trait in items)
+
+    strong = [trait for trait in traits if trait.score >= 60][:3]
+    if not strong and traits:
+        strong = traits[:1]
+    strong_keys = {trait.key for trait in strong}
+    growth = [
+        trait for trait in reversed(traits)
+        if trait.score < 60 and trait.key not in strong_keys
+    ][:2]
+
+    parts: List[str] = []
+    if strong:
+        parts.append(
+            f"사용자님은 {_labels(strong)}에서 좋은 모습을 보여 주셨어요 "
+            f"(점수 {_scores(strong)})."
+        )
+
+    summary = feedback.personalityAnalysis.overallSummary.strip()
+    if summary:
+        parts.append(summary)
+
+    if growth:
+        parts.append(
+            f"{_labels(growth)}은(는) 조금 더 준비하시면 좋을 것 같아요 "
+            f"(점수 {_scores(growth)})."
+        )
+
+    if feedback.passed:
+        parts.append(
+            "지금의 계획을 이어 가시면 입양 후에도 안정적으로 돌볼 수 있을 것 같아요."
+        )
+    else:
+        parts.append(
+            "면접에서 말씀하신 계획을 조금 더 구체적으로 세우면 좋겠어요. "
+            "준비되면 다시 이야기해 주세요."
+        )
+
+    return " ".join(parts)
 
 
 # 마지막 사이클: LLM이 모든 자료를 종합한 최종 피드백을 작성한다.
