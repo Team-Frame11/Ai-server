@@ -256,6 +256,117 @@ def _normalize_text(value: Any) -> str:
     return "".join(str(value or "").lower().split()).replace("_", "").replace("-", "")
 
 
+# 품종 추천 결과로 쓰면 안 되는 자리표시자 값
+_INVALID_RECOMMENDATIONS = {
+    "", "없음", "없습니다", "알수없음", "unknown", "none", "null", "na", "n/a"
+}
+
+
+# 추천 품종명이 실제 품종명으로 쓸 수 있는 값인지 확인한다.
+def _is_valid_recommendation(value: Any) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    normalized = _normalize_text(text)
+    if not normalized or "없음" in normalized:
+        return False
+    return normalized not in _INVALID_RECOMMENDATIONS
+
+
+# 특성표의 첫 번째 유효 견종을 후보 1개로 만든다 (최후 fallback).
+def _first_trait_candidate() -> Dict[str, Any]:
+    from services.recommendation.preference_matching import BREEDS
+
+    for breed in BREEDS:
+        name = str(breed.get("nameKo") or "").strip()
+        if not _is_valid_recommendation(name):
+            continue
+        return {
+            "breed": str(breed.get("label") or ""),
+            "nameKo": name,
+            "size": str(breed.get("size") or "medium"),
+            "weightKg": breed.get("weightKg"),
+            "matchScore": 0.0,
+            "traits": {
+                "shedding": breed.get("shedding", 3),
+                "energy": breed.get("energy", 3),
+                "barking": breed.get("barking", 3),
+                "affection": breed.get("affection", "moderate"),
+            },
+        }
+    return {
+        "breed": "mixed",
+        "nameKo": "믹스견",
+        "size": "medium",
+        "weightKg": None,
+        "matchScore": 0.0,
+        "traits": {"shedding": 3, "energy": 3, "barking": 3, "affection": "moderate"},
+    }
+
+
+# PREF 점수로 후보를 만든다. 실패해도 빈 목록이나 예외로 끝나지 않게 한다.
+def _build_candidates(preference: Dict[str, Any]) -> List[Dict[str, Any]]:
+    try:
+        candidates = score_breeds(preference, top_n=CANDIDATE_LIMIT)
+    except Exception as e:
+        logger.warning(
+            "[breed_recommendation] PREF 후보 계산 실패: %s: %s", type(e).__name__, e
+        )
+        candidates = []
+    if candidates:
+        return candidates
+
+    # hard constraint를 하나도 통과 못 해도 추천은 무조건 하나 뽑는다.
+    logger.warning(
+        "[breed_recommendation] hard constraint 통과 후보 없음, 제약 무시 fallback 사용"
+    )
+    try:
+        candidates = score_breeds(
+            preference, top_n=CANDIDATE_LIMIT, ignore_constraints=True
+        )
+    except Exception as e:
+        logger.warning(
+            "[breed_recommendation] 제약 무시 후보 계산도 실패: %s: %s",
+            type(e).__name__,
+            e,
+        )
+        candidates = []
+    if candidates:
+        return candidates
+
+    logger.warning(
+        "[breed_recommendation] PREF 후보가 하나도 없어 특성표 첫 견종을 fallback으로 사용"
+    )
+    return [_first_trait_candidate()]
+
+
+# LLM 추천이나 품종 DB 매칭이 실패해 쓸 수 없는 이름을 내면
+# PREF 점수 1순위 견종을 돌려준다.
+def _algorithm_fallback_breed(
+    preference: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+) -> str:
+    for candidate in candidates:
+        name = str(candidate.get("nameKo") or "").strip()
+        if _is_valid_recommendation(name):
+            return name
+
+    try:
+        top = score_breeds(preference, top_n=1, ignore_constraints=True)
+        if top:
+            name = str(top[0].get("nameKo") or "").strip()
+            if _is_valid_recommendation(name):
+                return name
+    except Exception as e:
+        logger.warning(
+            "[breed_recommendation] PREF 1순위 fallback 계산 실패: %s: %s",
+            type(e).__name__,
+            e,
+        )
+
+    return str(_first_trait_candidate()["nameKo"])
+
+
 def _select_candidate(
     raw_recommendation: Any,
     candidates: List[Dict[str, Any]],
@@ -390,16 +501,7 @@ async def recommend_breed_by_assessment(
             f"{assessment_id}"
         )
 
-    candidates = score_breeds(record.preference, top_n=CANDIDATE_LIMIT)
-    if not candidates:
-        # hard constraint를 하나도 통과 못 해도 추천은 무조건 하나 뽑는다.
-        # 공간/크기 제약을 무시하고 전체 특성표에서 점수순으로 후보를 만든다.
-        logger.warning(
-            "[breed_recommendation] hard constraint 통과 후보 없음, 제약 무시 fallback 사용"
-        )
-        candidates = score_breeds(
-            record.preference, top_n=CANDIDATE_LIMIT, ignore_constraints=True
-        )
+    candidates = _build_candidates(record.preference)
 
     # 품종 DB에서 조회해 Redis에 보관한 목록을 읽어, AI가 DB에 실제로 있는 품종 중에서
     # 고르게 한다. Redis가 비었으면 지금 바로 DB에서 받아와 저장한 뒤 쓴다.
@@ -414,7 +516,9 @@ async def recommend_breed_by_assessment(
                 type(e).__name__,
                 e,
             )
-    db_names = breed_names(catalog)
+    db_names = [
+        name for name in breed_names(catalog) if _is_valid_recommendation(name)
+    ]
     aligned = _align_candidates_to_db(candidates, db_names) if db_names else None
     if aligned:
         candidates = aligned
@@ -451,9 +555,25 @@ async def recommend_breed_by_assessment(
     # breed_traits.json의 한국어명은 일반 백엔드 품종 DB 이름과 다를 수 있으므로
     # 백엔드에서 받아 둔 품종 목록(breed.json)에서 가장 비슷한 이름으로 맞춰 반환한다.
     backend_name = await map_to_backend_breed(recommended.recommendation, catalog)
-    if backend_name and backend_name != recommended.recommendation:
+    if (
+        _is_valid_recommendation(backend_name)
+        and backend_name != recommended.recommendation
+    ):
         recommended = recommended.model_copy(
             update={"recommendation": backend_name}
+        )
+
+    # LLM이나 품종 DB 매칭이 '없음' 같은 쓸 수 없는 값을 돌려주면
+    # 설문 PREF 점수 1순위 견종으로 대체한다.
+    if not _is_valid_recommendation(recommended.recommendation):
+        fallback_name = _algorithm_fallback_breed(record.preference, candidates)
+        logger.warning(
+            "[breed_recommendation] 쓸 수 없는 추천 품종(%r) -> PREF 1순위(%r)로 대체",
+            recommended.recommendation,
+            fallback_name,
+        )
+        recommended = recommended.model_copy(
+            update={"recommendation": fallback_name}
         )
 
     # 품종 추천은 한 번만 쓸 수 있도록 PREF를 소비한다.
