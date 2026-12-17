@@ -138,6 +138,23 @@ def _normalize_name(value: Any) -> str:
     return "".join(str(value or "").lower().split()).replace("_", "").replace("-", "")
 
 
+# 품종 추천 이름으로 쓰면 안 되는 자리표시자 값
+_EXCLUDED_BREED_NAMES = {
+    "없음", "없습니다", "알수없음", "unknown", "none", "null", "na", "n/a",
+    "mixed", "mixedbreed", "mix",
+}
+
+
+# 품종 DB 목록에서 실제 견종명으로 쓸 수 있는 이름인지 확인한다.
+def _is_recommendable_breed_name(value: Any) -> bool:
+    normalized = _normalize_name(value)
+    if not normalized:
+        return False
+    if "없음" in normalized or "믹스" in normalized:
+        return False
+    return normalized not in _EXCLUDED_BREED_NAMES
+
+
 # 백엔드 응답이 list / {"breeds": [...]} / {"data": {"content": [...]}} 어느 형태여도
 # 품종 목록을 꺼낸다.
 def _list_payload(payload: Any) -> Optional[List[Any]]:
@@ -246,7 +263,7 @@ def breed_names(catalog: Optional[Dict[str, Any]] = None) -> List[str]:
     names: List[str] = []
     for entry in catalog.get("breeds", []):
         name = entry.get("name") if isinstance(entry, dict) else entry
-        if isinstance(name, str) and name.strip():
+        if isinstance(name, str) and name.strip() and _is_recommendable_breed_name(name):
             names.append(name.strip())
     return names
 

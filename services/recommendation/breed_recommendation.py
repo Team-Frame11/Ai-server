@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -258,7 +259,8 @@ def _normalize_text(value: Any) -> str:
 
 # 품종 추천 결과로 쓰면 안 되는 자리표시자 값
 _INVALID_RECOMMENDATIONS = {
-    "", "없음", "없습니다", "알수없음", "unknown", "none", "null", "na", "n/a"
+    "", "없음", "없습니다", "알수없음", "unknown", "none", "null", "na", "n/a",
+    "mixed", "mixedbreed", "mix",
 }
 
 
@@ -268,9 +270,32 @@ def _is_valid_recommendation(value: Any) -> bool:
     if not text:
         return False
     normalized = _normalize_text(text)
-    if not normalized or "없음" in normalized:
+    if not normalized or "없음" in normalized or "믹스" in normalized:
         return False
     return normalized not in _INVALID_RECOMMENDATIONS
+
+
+def _normalize_breed_name_set(values: List[str]) -> set:
+    return {_normalize_text(value) for value in values}
+
+
+# 품종 DB 이름 중 추천 견종명과 가장 비슷한 하나를 고른다.
+# LLM 매칭이 실패해도 반드시 품종 DB 안의 견종명을 돌려주기 위한 fallback이다.
+def _closest_db_breed_name(value: str, db_names: List[str]) -> Optional[str]:
+    requested = _normalize_text(value)
+    best_name: Optional[str] = None
+    best_score = -1.0
+    for db_name in db_names:
+        normalized = _normalize_text(db_name)
+        if not normalized:
+            continue
+        if requested and (normalized == requested or normalized in requested or requested in normalized):
+            return db_name
+        score = SequenceMatcher(None, requested, normalized).ratio()
+        if score > best_score:
+            best_score = score
+            best_name = db_name
+    return best_name
 
 
 # 특성표의 첫 번째 유효 견종을 후보 1개로 만든다 (최후 fallback).
@@ -294,13 +319,14 @@ def _first_trait_candidate() -> Dict[str, Any]:
                 "affection": breed.get("affection", "moderate"),
             },
         }
+    # breed_traits.json을 전혀 읽지 못한 최후의 경우다. 믹스견 대신 유효한 견종명을 쓴다.
     return {
-        "breed": "mixed",
-        "nameKo": "믹스견",
-        "size": "medium",
-        "weightKg": None,
+        "breed": "maltese_dog",
+        "nameKo": "말티즈",
+        "size": "small",
+        "weightKg": 3,
         "matchScore": 0.0,
-        "traits": {"shedding": 3, "energy": 3, "barking": 3, "affection": "moderate"},
+        "traits": {"shedding": 1, "energy": 2, "barking": 4, "affection": "skinship"},
     }
 
 
@@ -563,10 +589,13 @@ async def recommend_breed_by_assessment(
             update={"recommendation": backend_name}
         )
 
-    # LLM이나 품종 DB 매칭이 '없음' 같은 쓸 수 없는 값을 돌려주면
+    # LLM이나 품종 DB 매칭이 '없음'·'믹스견' 같은 쓸 수 없는 값을 돌려주면
     # 설문 PREF 점수 1순위 견종으로 대체한다.
     if not _is_valid_recommendation(recommended.recommendation):
         fallback_name = _algorithm_fallback_breed(record.preference, candidates)
+        mapped_fallback = await map_to_backend_breed(fallback_name, catalog)
+        if _is_valid_recommendation(mapped_fallback):
+            fallback_name = mapped_fallback
         logger.warning(
             "[breed_recommendation] 쓸 수 없는 추천 품종(%r) -> PREF 1순위(%r)로 대체",
             recommended.recommendation,
@@ -575,6 +604,20 @@ async def recommend_breed_by_assessment(
         recommended = recommended.model_copy(
             update={"recommendation": fallback_name}
         )
+
+    # 품종 DB 목록이 있으면 최종 추천도 반드시 그 안의 품종명으로 맞춘다.
+    # LLM 매칭이 실패해 원래 이름이 남았으면 DB 이름 중 가장 비슷한 것을 고른다.
+    if db_names and _normalize_text(recommended.recommendation) not in _normalize_breed_name_set(db_names):
+        closest_name = _closest_db_breed_name(recommended.recommendation, db_names)
+        if closest_name and _is_valid_recommendation(closest_name):
+            logger.info(
+                "[breed_recommendation] 최종 품종명(%r)을 품종 DB의 가장 비슷한 이름(%r)으로 맞춤",
+                recommended.recommendation,
+                closest_name,
+            )
+            recommended = recommended.model_copy(
+                update={"recommendation": closest_name}
+            )
 
     # 품종 추천은 한 번만 쓸 수 있도록 PREF를 소비한다.
     # NEO/ANGER/PCLR은 최종 피드백에서도 써야 하므로 건드리지 않는다.
