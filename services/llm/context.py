@@ -240,6 +240,27 @@ def _profile_facts(profile: Optional[ApplicantProfile]) -> List[Dict[str, str]]:
     return [fact for fact in facts if fact["answer"] != "미입력"]
 
 
+LONG_ABSENCE_HOURS = 8
+
+
+def profile_must_check(profile: Optional[ApplicantProfile]) -> List[str]:
+    if profile is None:
+        return []
+
+    checks: List[str] = []
+    if profile.absence is not None and profile.absence >= LONG_ABSENCE_HOURS:
+        checks.append(f"하루 부재 {profile.absence:g}시간: 집을 비우는 동안의 대체 돌봄 수단")
+    if profile.has_allergy:
+        checks.append("알레르기 있음: 증상 정도와 대처 방법")
+    if profile.has_child:
+        checks.append("자녀 있음: 아이와 반려동물의 안전 관리 방법")
+    if profile.has_pet:
+        checks.append("기존 반려동물 있음: 합사 계획과 적응 방법")
+    if profile.has_experience is False:
+        checks.append("반려 경험 없음: 입양 전에 준비한 내용")
+    return checks
+
+
 # 설문 답변(프로필 + NEO/ANGER/PCLR/PREF)을 면접 LLM이 읽을 수 있는 문장으로 바꾼다.
 # 답변이 하나도 없으면 빈 객체를 돌려주고 프롬프트에 넣지 않는다.
 def survey_object(

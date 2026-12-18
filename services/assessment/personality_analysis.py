@@ -131,6 +131,7 @@ def _input_object(
     obj.update(profile_object(profile))
 
     # AI 면접 질문/답변도 성격 해석의 보조 근거로 함께 넘김
+    interview_turns = [turn for turn in interview_turns or [] if turn.get("answer")]
     if interview_turns:
         obj["interview"] = {
             "turns": [
@@ -215,7 +216,7 @@ SYSTEM_PROMPT = json_text({
         "description": "traits 배열, overallSummary, profileVector 키를 가진 JSON 객체만 출력한다.",
         "example": {
             "traits": [
-                {"key": "responsibility", "analysis": "책임감 점수가 높아 식사와 산책 등 기본 양육을 꾸준히 해냄 것으로 보입니다."}
+                {"key": "responsibility", "analysis": "책임감 점수가 높아 식사와 돌봄 등 기본 양육을 꾸준히 해냄 것으로 보입니다."}
             ],
             "overallSummary": "종합 요약 3~5문장",
             "profileVector": {

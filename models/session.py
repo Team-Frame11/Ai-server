@@ -17,6 +17,7 @@ class InterviewTurn(BaseModel):
     # 욕설/무성의한 답변으로 같은 질문을 다시 물은 횟수.
     # 일정 횟수를 넘기면 답변을 그대로 기록하고 다음 질문으로 넘어간다.
     reask_count: int = 0
+    flag: Optional[str] = None
 
 
 # assessment_id 하나에 함께 저장되는 검사지 결과.
@@ -56,6 +57,7 @@ class InterviewSession(BaseModel):
     assessment_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     assessment: SessionAssessment = Field(default_factory=SessionAssessment)
     history: List[InterviewTurn] = Field(default_factory=list)
+    species: Optional[str] = None
     # 9문항 면접이 끝난 뒤 만들어진 종합 피드백 + 품종 추천 결과.
     # 검사/PREF는 한 번 소비되므로, 재호출 시 같은 결과를 돌려주기 위해 보관한다.
     final_report: Optional[Dict[str, Any]] = None

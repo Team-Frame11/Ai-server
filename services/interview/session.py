@@ -74,13 +74,19 @@ def history_object(history: List[InterviewTurn], max_turns: int = 12) -> Dict[st
     for turn in history[-max_turns * 2:]:
         messages.append({"role": "ai", "message": turn.question})
         if turn.answer:
-            messages.append({"role": "user", "message": turn.answer})
+            message: Dict[str, Any] = {"role": "user", "message": turn.answer}
+            if turn.flag:
+                message["flag"] = turn.flag
+            messages.append(message)
         else:
             messages.append({"role": "none", "message": "(아직 답변 없음)"})
     return {
         "conversation": {
             "messages": messages,
             "turnCount": len(history),
-            "note": "role이 'none'인 발화는 아직 답변을 기다리는 질문이다.",
+            "note": (
+                "role이 'none'인 발화는 아직 답변을 기다리는 질문이다. "
+                "flag는 답변에서 감지된 주의 유형(animal_harm/threat/self_harm)이다."
+            ),
         }
     }

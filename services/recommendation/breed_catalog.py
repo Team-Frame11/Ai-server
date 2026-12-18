@@ -71,6 +71,8 @@ SYSTEM_PROMPT = json_text({
         "breedNames 목록에 있는 문자열을 글자 그대로 골라야 한다.",
         "목록에 없는 이름을 만들거나 영문/한글 표기를 새로 번역하지 않는다.",
         "이름이 완전히 같지 않아도 같은 견종을 가리키는 가장 가까운 항목을 고른다.",
+        "같은 견종이 없으면 크기·활동량·털 빠짐·짖음·성격이 가장 비슷한 품종을 "
+        "breedNames에서 반드시 하나 고른다. 빈 값은 허용하지 않는다.",
         "설명 없이 outputFormat의 JSON 객체만 출력한다.",
     ],
     "outputFormat": {
@@ -136,23 +138,6 @@ async def _rescue_access_token(client: httpx.AsyncClient) -> str:
 
 def _normalize_name(value: Any) -> str:
     return "".join(str(value or "").lower().split()).replace("_", "").replace("-", "")
-
-
-# 품종 추천 이름으로 쓰면 안 되는 자리표시자 값
-_EXCLUDED_BREED_NAMES = {
-    "없음", "없습니다", "알수없음", "unknown", "none", "null", "na", "n/a",
-    "mixed", "mixedbreed", "mix",
-}
-
-
-# 품종 DB 목록에서 실제 견종명으로 쓸 수 있는 이름인지 확인한다.
-def _is_recommendable_breed_name(value: Any) -> bool:
-    normalized = _normalize_name(value)
-    if not normalized:
-        return False
-    if "없음" in normalized or "믹스" in normalized:
-        return False
-    return normalized not in _EXCLUDED_BREED_NAMES
 
 
 # 백엔드 응답이 list / {"breeds": [...]} / {"data": {"content": [...]}} 어느 형태여도
@@ -263,9 +248,13 @@ def breed_names(catalog: Optional[Dict[str, Any]] = None) -> List[str]:
     names: List[str] = []
     for entry in catalog.get("breeds", []):
         name = entry.get("name") if isinstance(entry, dict) else entry
-        if isinstance(name, str) and name.strip() and _is_recommendable_breed_name(name):
+        if isinstance(name, str) and name.strip():
             names.append(name.strip())
     return names
+
+
+def dog_breed_names(catalog: Optional[Dict[str, Any]] = None) -> List[str]:
+    return [name for name in breed_names(catalog) if "믹스" not in name]
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +412,7 @@ async def compare_breeds_with_chatgpt(
     if catalog is None:
         catalog = await load_rescue_breeds_from_redis()
 
-    names = breed_names(catalog)
+    names = dog_breed_names(catalog)
     if not names:
         return None
 
@@ -594,7 +583,7 @@ async def map_to_backend_breed(
         if not catalog:
             catalog = load_breed_catalog()
 
-    if not breed_names(catalog):
+    if not dog_breed_names(catalog):
         return name
 
     matched = await compare_breeds_with_chatgpt(name, catalog)

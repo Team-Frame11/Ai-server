@@ -12,11 +12,13 @@ from schemas.assessment import FinalFeedbackResponse
 from schemas.interview import ApplicantProfile
 from schemas.interview_flow import TOTAL_INTERVIEW_QUESTIONS
 from services.interview.session import history_object
-from services.llm.client import create_llm
+from services.llm.client import ainvoke_structured, create_llm, json_schema
 from services.llm.context import preference_object, profile_object
 from services.llm.json_utils import (
     extract_json,
     json_text,
+    looks_like_json,
+    loose_json_fields,
     response_finish_reason,
     response_text,
 )
@@ -26,8 +28,13 @@ logger = logging.getLogger(__name__)
 
 LLM = create_llm(1200)
 
+OUTPUT_SCHEMA = json_schema("total_verdict", "최종 종합 피드백과 입양 진행 여부", {
+    "total_verdict": {"type": "string"},
+    "total": {"type": "boolean"},
+})
+
 SYSTEM_PROMPT = json_text({
-    "role": "유기견 입양 상담 코치 · 반려동물 행동/복지 전문가 (10년 이상 경력)",
+    "role": "유기동물 입양 상담 코치 · 반려동물 행동/복지 전문가 (10년 이상 경력)",
     "task": (
         "지원자의 설문 4개 채점 결과, 알고리즘 종합 판정, 회원 프로필, "
         f"AI 면접 {TOTAL_INTERVIEW_QUESTIONS}문항의 질문/답변을 모두 통틀어 최종 종합 피드백(total_verdict)을 작성한다."
@@ -48,6 +55,7 @@ SYSTEM_PROMPT = json_text({
             "알레르기, 양육 경험."
         ),
         "interview": f"AI 면접 {TOTAL_INTERVIEW_QUESTIONS}문항의 질문과 지원자 답변 원문.",
+        "species": "면접에서 파악한 지원자가 원하는 반려동물 종류 (dog | cat | other | unknown).",
     },
     "evaluationProcedure": [
         "1. 검사 점수를 해석한다. 세 검사 모두 점수가 높을수록 양육에 안전한 방향이다. "
@@ -60,7 +68,7 @@ SYSTEM_PROMPT = json_text({
         "4. 면접 답변을 검증한다. 돌봄 계획이 구체적인지, 생활 패턴과 일관되는지, "
         "문제 상황에서의 대처가 현실적인지, 입양 동기와 각오가 진지한지 확인한다.",
         "5. 교차 검증한다. 검사 점수와 면접 답변이 어긋나는 지점(예: 책임감 점수는 높지만 "
-        "산책·병원·비용 계획을 말하지 못함)을 찾아 언급한다.",
+        "산책·놀이·병원·비용 계획을 말하지 못함)을 찾아 언급한다.",
         "6. 위 근거로 입양 진행 여부(total)를 관대하게 정한다. 면접 답변이 욕설·비속어뿐이거나, "
         "의미 없는 글자/단어 반복, 질문과 무관한 말만 하거나 답변을 사실상 회피하는 극단적인 "
         "경우에만 false로 한다. 질문에 조금이라도 성실하게 답했으면 true로 한다. "
@@ -73,7 +81,7 @@ SYSTEM_PROMPT = json_text({
         "0-39": "위험 신호다. 양육 부담 상황에서의 대처와 보완 계획을 반드시 확인한다.",
     },
     "goodSignals": [
-        "하루 일과와 산책/식사/병원 방문 계획이 시간 단위로 구체적이다.",
+        "하루 일과와 산책·놀이/식사/병원 방문 계획이 시간 단위로 구체적이다.",
         "부재 시간과 돌봄 시간이 현실적으로 맞고, 대체 돌봄 수단이 있다.",
         "가족/동거인의 동의와 역할 분담이 확인된다.",
         "입양 동기가 유행이나 외로움 해소가 아니라 책임 있는 돌봄에 초점이 있다.",
@@ -95,6 +103,13 @@ SYSTEM_PROMPT = json_text({
         "칭찬만 늘어놓지 말고 보완점과 다음 단계를 구체적으로 제시한다.",
         "면접 답변을 가장 중요한 실제 근거로 삼되, 설문/프로필과 교차 검증한다.",
         "PCL-R 위험 신호나 공격성 조절 위험이 있으면 조심스럽지만 분명하게 언급한다.",
+        "interview 답변에 flag가 animal_harm이면, 체벌·학대 없이 칭찬과 보상으로 가르치는 "
+        "방법을 보완점으로 분명하게 제안한다.",
+        "flag가 threat이면 감정 조절과 정중한 소통을 보완점으로 언급한다.",
+        "flag가 self_harm인 답변의 내용은 문장에 절대 언급하지 않는다.",
+        "flag는 피드백 문장의 근거로만 쓰고, total 기준은 바꾸지 않는다.",
+        "답변이 없는 질문(role이 'none')은 지적하지 않는다. 답하지 않았다거나 계획이 없다고 "
+        "쓰지 않고, 그 질문은 없던 것으로 보고 평가한다. total 판단에도 반영하지 않는다.",
         "합격 기준은 아주 관대하게 적용한다. 면접 답변이 욕설·비속어·모욕 표현뿐이거나, "
         "키보드 난타·의미 없는 글자/단어 반복 등 성의 없는 답변만 있거나, 질문과 전혀 "
         "무관한 말만 하거나, '몰라요'·'그냥요'처럼 답변을 끝까지 회피하는 극단적인 경우에만 "
@@ -109,7 +124,9 @@ SYSTEM_PROMPT = json_text({
         # 말투: 딱딱한 평가 단어 대신, 사용자를 존중하는 코칭 문장으로 쓴다.
         "지원자를 '사용자님'이라고 부르고, 따뜻하고 정중한 존댓말로 쓴다.",
         "첫 문장은 잘한 점과 강점을 구체적인 근거와 함께 말한다. "
-        "예: '산책과 병원 계획을 구체적으로 말씀해 주셔서 안정적인 돌봄이 가능해 보여요.'",
+        "예: '산책·놀이와 병원 계획을 구체적으로 말씀해 주셔서 안정적인 돌봄이 가능해 보여요.'",
+        "species가 dog나 cat이면 그 동물의 돌봄 기준으로 평가하고, 맞지 않는 돌봄(예: 고양이에게 "
+        "산책)을 요구하지 않는다. unknown이면 '반려동물'로 쓴다.",
         "이어서 보완할 점을 부드럽게 말한다. "
         "예: '다만 바쁜 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요.'",
         "각 평가에는 점수나 면접 답변 등 구체적인 근거를 붙인다. 근거 없는 칭찬이나 지적을 하지 않는다.",
@@ -128,7 +145,7 @@ SYSTEM_PROMPT = json_text({
         "example": {
             "total_verdict": (
                 "사용자님은 책임감과 공감 능력에서 특히 좋은 모습을 보여 주셨어요. "
-                "면접에서 아침저녁 산책과 병원 방문 계획을 구체적으로 말씀해 주셔서 "
+                "면접에서 하루 돌봄과 병원 방문 계획을 구체적으로 말씀해 주셔서 "
                 "꾸준히 돌볼 수 있는 분이라고 느꼈습니다. "
                 "다만 집을 비우는 시간이 긴 날의 대체 돌봄 계획은 조금 더 준비하시면 좋을 것 같아요. "
                 "지금의 계획에 작은 여유를 더하면 아이와 안정적으로 지낼 수 있을 것 같습니다."
@@ -199,6 +216,7 @@ def _input_object(
     profile: Optional[Dict[str, Any]],
     preference: Optional[Dict[str, Any]],
     turns: Optional[List[InterviewTurn]],
+    species: Optional[str] = None,
 ) -> Dict[str, Any]:
     applicant_profile = None
     if profile:
@@ -208,7 +226,7 @@ def _input_object(
             applicant_profile = None
 
     pref = preference_object(preference)
-    history = history_object(turns or [])
+    history = history_object([turn for turn in turns or [] if turn.answer])
 
     trait_scores = [
         {
@@ -240,6 +258,7 @@ def _input_object(
         "profile": profile_object(applicant_profile)["profile"],
         "preference": pref.get("preference"),
         "interview": history["conversation"],
+        "species": species or "unknown",
         "dataAvailability": {
             "profile": bool(profile),
             "preference": bool(pref),
@@ -308,39 +327,42 @@ async def generate_total_verdict(
     profile: Optional[Dict[str, Any]] = None,
     preference: Optional[Dict[str, Any]] = None,
     turns: Optional[List[InterviewTurn]] = None,
+    species: Optional[str] = None,
 ) -> TotalVerdict:
     try:
-        response = await LLM.ainvoke([
+        messages = [
             SystemMessage(content=SYSTEM_PROMPT),
             HumanMessage(content=json_text(
-                _input_object(feedback, profile, preference, turns)
+                _input_object(feedback, profile, preference, turns, species)
             )),
-        ])
+        ]
+        structured, response = await ainvoke_structured(LLM, messages, OUTPUT_SCHEMA)
         log_usage("interview.final_verdict", response)
         raw_text = response_text(response)
-        if not raw_text.strip():
+        if structured is None and not raw_text.strip():
             # 추론 모델이 토큰 예산을 사고에 다 쓰면 본문이 빈 채로 온다. 한 번 더 시도한다.
             logger.warning(
                 "[final_verdict] LLM 응답이 비어 있어 1회 재시도 (finish_reason=%s)",
                 response_finish_reason(response),
             )
-            response = await LLM.ainvoke([
-                SystemMessage(content=SYSTEM_PROMPT),
-                HumanMessage(content=json_text(
-                    _input_object(feedback, profile, preference, turns)
-                )),
-            ])
+            structured, response = await ainvoke_structured(LLM, messages, OUTPUT_SCHEMA)
             log_usage("interview.final_verdict.retry", response)
             raw_text = response_text(response)
-        data: Dict[str, Any] = {}
-        try:
-            parsed = extract_json(raw_text)
-            if isinstance(parsed, dict):
-                data = parsed
+        data: Dict[str, Any] = structured or {}
+        if structured is not None:
             text = str(data.get("total_verdict") or "").strip()
-        except Exception:
-            # JSON이 아니어도 LLM이 쓴 문장 자체를 사용한다.
-            text = raw_text.strip()
+        else:
+            try:
+                parsed = extract_json(raw_text)
+                if isinstance(parsed, dict):
+                    data = parsed
+                text = str(data.get("total_verdict") or "").strip()
+            except Exception:
+                # JSON이 아니어도 LLM이 쓴 문장 자체를 사용한다.
+                data = loose_json_fields(raw_text)
+                text = str(data.get("total_verdict") or "").strip()
+                if not text and not looks_like_json(raw_text):
+                    text = raw_text.strip()
 
         if not text:
             raise ValueError("LLM 최종 피드백이 비어 있다")

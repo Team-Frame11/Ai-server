@@ -37,7 +37,7 @@ def _load_interview_turns(
 # 면접 기록을 성격 분석기 입력 형태({"question", "answer"})로 변환
 def _to_interview_input(turns: List[InterviewTurn]) -> List[Dict[str, Any]]:
     return [
-        {"question": turn.question, "answer": turn.answer}
+        {"question": turn.question, "answer": turn.answer, "flag": turn.flag}
         for turn in turns
     ]
 

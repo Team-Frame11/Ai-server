@@ -138,6 +138,7 @@ async def save_personality_analysis(
             InterviewTurn(
                 question=str(turn.get("question") or ""),
                 answer=turn.get("answer"),
+                flag=turn.get("flag"),
             )
             for turn in interview_turns
         ]

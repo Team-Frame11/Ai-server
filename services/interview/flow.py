@@ -32,18 +32,28 @@ class InterviewCompletedError(ValueError):
 
 # 9개 질문이 고루 다뤄야 하는 확인 영역.
 # 질문은 짧게 유지하고, 영역을 넓혀 다양한 상황을 확인한다.
-INTERVIEW_AREAS = [
-    "입양 동기와 각오",
+REQUIRED_INTERVIEW_AREAS = [
     "하루 일과와 돌봄 시간",
-    "주거 환경과 공간",
+    "주거 환경과 반려동물 허용 여부",
     "가족·동거인 동의와 역할",
+    "비용·병원·운동 계획",
+    "장기적인 책임과 생활 변화 대처",
+]
+OPTIONAL_INTERVIEW_AREAS = [
+    "입양 동기와 각오",
     "기존 반려동물·아이와의 관계",
     "알레르기·건강 상태",
     "양육 경험과 실패 극복",
-    "비용·병원·산책 계획",
     "문제 행동이나 갑작스러운 상황 대처",
-    "장기적인 책임과 입양 후 계획",
+    "유기동물 적응 기간·분리불안 이해",
 ]
+INTERVIEW_AREAS = REQUIRED_INTERVIEW_AREAS + OPTIONAL_INTERVIEW_AREAS
+REQUIRED_AREAS_BY = 6
+
+
+def missing_required_areas(history: list[InterviewTurn]) -> list[str]:
+    covered = {turn.area for turn in history if turn.area}
+    return [area for area in REQUIRED_INTERVIEW_AREAS if area not in covered]
 
 
 # 질문 생성 API들이 공통으로 쓰는 검사 번들 조회.
@@ -147,6 +157,7 @@ async def build_total_verdict(session: InterviewSession) -> TotalVerdict:
         profile=fresh.assessment.profile,
         preference=fresh.assessment.preference,
         turns=fresh.history,
+        species=fresh.species,
     )
 
     fresh.final_report = {
